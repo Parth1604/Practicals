@@ -1,0 +1,590 @@
+{
+  "date": "2026-11-29",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-11-29-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "A graph with no cycles *is* a chain — LangGraph just adds the save button.",
+      "body": "Build a StateGraph with only forward edges and you have rebuilt LCEL, slower. What you gained is a checkpoint after every node, `interrupt()`, time travel and streaming of state. So the honest rule: if you want those *operational* features you take LangGraph even without loops; if you only want a pipeline, a chain is the cheaper tool.",
+      "why": "Interview answer: 'LangGraph is not about loops, it is about a persisted, inspectable execution. Loops are just the first thing that needs it.'"
+    },
+    {
+      "id": "2026-11-29-02",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "agent-ladder",
+      "title": "One mental model: every rung is a *node that calls something smarter*.",
+      "body": "Stop picturing three frameworks. Picture one graph whose node body changes: rung 1 the node runs a chain, rung 2 the node runs an agent loop, rung 3 the node runs *another graph*. The outer graph never learns which; it only sees state in, state out. That is why chains, agents and multi-agent compose instead of competing.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "s",
+            "label": "state in"
+          },
+          {
+            "id": "c",
+            "label": "node → chain"
+          },
+          {
+            "id": "a",
+            "label": "node → agent loop"
+          },
+          {
+            "id": "g",
+            "label": "node → subgraph"
+          },
+          {
+            "id": "o",
+            "label": "state out",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "s",
+            "c"
+          ],
+          [
+            "c",
+            "a"
+          ],
+          [
+            "a",
+            "g"
+          ],
+          [
+            "g",
+            "o"
+          ]
+        ],
+        "caption": "Same wrapper, three fillings. The graph only sees state."
+      }
+    },
+    {
+      "id": "2026-11-29-03",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "observability-lanes",
+      "title": "Which lane caught it? Pick the tool by *when* the question is asked.",
+      "body": "Dev: 'why did this one run do that?' → a trace. CI: 'did my change make things worse?' → an eval against a dataset. Prod: 'is it going wrong right now?' → online scorers and alerts. The same bug looks different in each lane, and the fix for a missing lane is never a bigger prompt.",
+      "quiz": {
+        "question": "Customers complain the agent started answering in the wrong language on Tuesday. No deploy happened; a provider silently updated the model. Which lane *should* have told you first?",
+        "options": [
+          "Dev — step through a trace in the debugger",
+          "CI — the eval suite would have gone red on the next PR",
+          "Prod — an online scorer sampling live traces with an alert threshold",
+          "None; silent provider changes are undetectable"
+        ],
+        "answer": 2,
+        "explain": "No PR means CI never ran, and dev tracing only happens when a human is looking. Only the prod lane watches traffic continuously; a cheap language-match scorer on 5% of traces plus an alert would have fired within the hour. The lanes are not redundant — each answers at a different moment."
+      }
+    },
+    {
+      "id": "2026-11-29-04",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "eval-datasets-in-ci",
+      "title": "Turn `evaluate()` into a pytest gate in nine lines.",
+      "body": "`evaluate()` returns an object you can flatten with `.to_pandas()`; every evaluator key appears as a `feedback.<key>` column. Assert on the mean against a pinned threshold and pytest becomes the gate. Keep the dataset small (50–100 rows) so the job finishes in minutes.",
+      "why": "This is the whole 'evals in CI' story in one test file — interviewers want to see you know the plumbing, not the slogan.",
+      "code": {
+        "lang": "python",
+        "src": "from langsmith import evaluate\n\ndef test_agent_quality():\n    res = evaluate(\n        my_agent,                      # callable: inputs -> outputs\n        data=\"support-golden-v3\",\n        evaluators=[correct, no_pii],\n        max_concurrency=8,\n    )\n    df = res.to_pandas()\n    assert df[\"feedback.correct\"].mean() >= 0.85\n    assert df[\"feedback.no_pii\"].min() == 1"
+      }
+    },
+    {
+      "id": "2026-11-29-05",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "prompt-versioning",
+      "title": "A prompt is a *dependency*. Pin it like one.",
+      "body": "You would never deploy with `requests>=0`. Yet `pull_prompt(\"triage\")` with no tag does exactly that: the next person who edits in the UI changes production. Pin to a commit hash in prod, to a tag like `staging` in staging, and promote by moving the tag — the same workflow as Docker image tags.",
+      "why": "'How do you roll back a prompt change?' has a one-word answer when prompts are pinned: retag."
+    },
+    {
+      "id": "2026-11-29-06",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "langgraph-state",
+      "title": "State is what *changes*. Context is what you pass in *once*.",
+      "body": "User id, tenant, feature flags: they never change during a run, so they do not belong in state (and should not be checkpointed on every step). LangGraph 1.x gives nodes a typed `Runtime[Ctx]`; you pass the context at `invoke` time. State stays small, and the checkpoints stay cheap.",
+      "why": "Interviewers probe 'what goes in state?' A crisp answer: 'only what a node can change'.",
+      "code": {
+        "lang": "python",
+        "src": "from dataclasses import dataclass\nfrom langgraph.runtime import Runtime\n\n@dataclass\nclass Ctx:\n    user_id: str\n\ndef greet(state: State, runtime: Runtime[Ctx]):\n    return {\"reply\": f\"hi {runtime.context.user_id}\"}\n\napp = StateGraph(State, context_schema=Ctx)  # ...nodes, edges, compile()\napp.invoke({\"reply\": \"\"}, context=Ctx(user_id=\"u-42\"))"
+      }
+    },
+    {
+      "id": "2026-11-29-07",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "send-fanout",
+      "title": "Fan-out needs a reducer on the *way back* — or the last worker wins.",
+      "body": "`Send()` runs N copies of a node in one superstep. Each returns a partial state. If the key they write has no reducer, LangGraph sees N conflicting writes. If it has `operator.add`, the N results are concatenated in a deterministic order. The planner's job is to split; the reducer's job is to join.",
+      "quiz": {
+        "question": "A planner returns `[Send('summarise', {'doc': d}) for d in docs]` for 8 docs. `summarise` returns `{'summaries': [s]}`. After the step, `state['summaries']` contains only one item. What is missing?",
+        "options": [
+          "A `max_concurrency` setting — the workers overwrote each other",
+          "A reducer on `summaries` (e.g. `Annotated[list, operator.add]`)",
+          "A `Command(goto=...)` from each worker back to the planner",
+          "Checkpointing — without it parallel writes are dropped"
+        ],
+        "answer": 1,
+        "explain": "Without a reducer the channel keeps a single value, so the writes collide and you see one of them (or an error, depending on version). `operator.add` turns eight `[s]` writes into one eight-item list. Concurrency, Commands and checkpointing do not change how writes merge."
+      }
+    },
+    {
+      "id": "2026-11-29-08",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "token-cost-tracking",
+      "title": "Cost per *node* beats cost per run — you cannot fix what you cannot attribute.",
+      "body": "A run that costs $0.40 is a number. 'The `reflect` node is 70% of it' is a decision. Sum `usage_metadata` inside each node and write it to state (or trace metadata) under the node name. Then the fix is obvious: route `reflect` to a cheaper model, or cap its loop.",
+      "why": "This is the difference between 'our agent is expensive' and a PR that cuts the bill 60%."
+    },
+    {
+      "id": "2026-11-29-09",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "react-pattern",
+      "title": "One AIMessage can carry *several* tool calls — the ToolNode runs them all before the model speaks again.",
+      "body": "When the model emits three `tool_calls` in one message, `ToolNode` executes all three (concurrently, where the tools allow) and appends three `ToolMessage`s, each tagged with its `tool_call_id`. Only then does the loop return to the model. One model step, three observations.",
+      "quiz": {
+        "question": "The model emits two tool calls in one turn: `get_weather('Paris')` and `get_weather('Rome')`. `get_weather('Rome')` raises. With default `ToolNode` error handling, what does the model see next?",
+        "options": [
+          "Only the Paris result; the Rome call is silently dropped",
+          "The run aborts with the exception",
+          "Two ToolMessages: a Paris result and a Rome error string, matched by tool_call_id",
+          "One merged ToolMessage with both results"
+        ],
+        "answer": 2,
+        "explain": "ToolNode's default `handle_tool_errors=True` turns the exception into a ToolMessage so the loop survives. Every tool_call must get exactly one ToolMessage with the matching id — most providers reject the next request otherwise. That pairing rule is also why you cannot just drop a failed call."
+      }
+    },
+    {
+      "id": "2026-11-29-10",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "supervisor-pattern",
+      "title": "Make the supervisor's routing *typed*: a Literal, not a string you parse.",
+      "body": "A supervisor that returns free text ('I think billing should handle this') needs regexes. Ask for a Pydantic model whose `next` field is a `Literal` of real node names and you get a value you can hand straight to `Command(goto=...)`. Bad names become validation errors, not silent misroutes.",
+      "why": "Typed routing is the one-line answer to 'how do you stop the supervisor hallucinating a worker that does not exist?'",
+      "code": {
+        "lang": "python",
+        "src": "from typing import Literal\nfrom pydantic import BaseModel\nfrom langgraph.types import Command\nfrom langgraph.graph import END\nclass Route(BaseModel):\n    next: Literal[\"billing\", \"tech\", \"FINISH\"]\n\nrouter = llm.with_structured_output(Route)\n\ndef supervisor(state):\n    r = router.invoke(state[\"messages\"])\n    return Command(goto=END if r.next == \"FINISH\" else r.next)"
+      }
+    },
+    {
+      "id": "2026-11-29-11",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "interrupt",
+      "title": "Two `interrupt()` calls in one node are matched by *order*, not by name.",
+      "body": "Resume values are replayed into the node in the sequence the interrupts were hit. If the node pauses twice (confirm, then pick an option), the second `Command(resume=...)` is delivered to the second call *only because* the first already has its value. Change the order of the calls, or add one conditionally, and the replay goes to the wrong line.",
+      "why": "The classic footgun: an `if` around an `interrupt()` that only runs sometimes. Keep interrupts unconditional, one per node when you can."
+    },
+    {
+      "id": "2026-11-29-12",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "model-routing-for-cost",
+      "title": "Cascade, not just route: try cheap, *verify*, escalate only on failure.",
+      "body": "A router guesses difficulty up front and can guess wrong. A cascade runs the cheap model first, checks the output with a fast test (schema valid? confidence > 0.8? citation present?) and only sends failures to the big model. You pay the big price on the hard 20% without needing a perfect classifier.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "q",
+            "label": "request"
+          },
+          {
+            "id": "s",
+            "label": "small model"
+          },
+          {
+            "id": "v",
+            "label": "verify (cheap check)"
+          },
+          {
+            "id": "b",
+            "label": "big model"
+          },
+          {
+            "id": "o",
+            "label": "answer",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "q",
+            "s"
+          ],
+          [
+            "s",
+            "v"
+          ],
+          [
+            "v",
+            "o"
+          ],
+          [
+            "v",
+            "b"
+          ],
+          [
+            "b",
+            "o"
+          ]
+        ],
+        "caption": "Verify is a conditional edge: pass → answer, fail → escalate."
+      }
+    },
+    {
+      "id": "2026-11-29-13",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "mlflow-issue-detection",
+      "title": "Issue detection is clustering, so its unit is a *pattern*, not a trace.",
+      "body": "MLflow groups failing traces by shared failure signature — same tool erroring, same scorer failing with similar rationales — and gives each cluster a name and a count. Triage the top cluster, not the newest trace: fixing one pattern closes dozens of traces at once.",
+      "why": "On call, 'what is the biggest cluster this week?' is the question that pays. Reading traces one by one is how you miss it."
+    },
+    {
+      "id": "2026-11-29-14",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "mlflow-skill-registry",
+      "title": "Register a skill the way you register a model: version, alias, stage.",
+      "body": "A 'skill' is an instruction bundle — system prompt, tool list, examples — that an agent loads. Registering it means each edit is a new version, `prod` is an alias you move, and every trace records which version ran. Same mental model as the model registry, applied to text.",
+      "why": "The question 'which version of the agent's instructions produced this trace?' must have an answer before you can roll anything back."
+    },
+    {
+      "id": "2026-11-29-15",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "hitl-per-call",
+      "title": "`per_call` vs `per_turn`: how many approvals is a human willing to tap?",
+      "body": "`interrupt_mode=\"per_call\"` pauses before *every* gated tool call, even when the model emits three in one message. The alternative groups them into one approval per model turn. Per-call is safer and noisier; per-turn is one tap but approves a batch.",
+      "quiz": {
+        "question": "A finance agent emits `pay(a)`, `pay(b)`, `pay(c)` in a single model turn. Compliance requires each payment to be individually approved by a human. Which setting?",
+        "options": [
+          "`interrupt_mode=\"per_turn\"` — one approval covers the turn",
+          "`interrupt_mode=\"per_call\"` — three separate interrupts",
+          "No middleware; add `approved: bool` to state",
+          "`durability=\"sync\"` so each call is checkpointed"
+        ],
+        "answer": 1,
+        "explain": "Only per_call produces one interrupt per tool call, so the human can approve a and c but reject b. Per-turn would bundle them into a single yes/no. Durability controls when checkpoints are written, not whether a human is asked."
+      }
+    },
+    {
+      "id": "2026-11-29-16",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "mcp-tools",
+      "title": "MCP tools travel a three-hop path: server → client adapter → `create_agent`.",
+      "body": "The MCP server owns the tool definitions and runs them. `MultiServerMCPClient` connects to one or more servers and returns ordinary LangChain tools. `create_agent` binds those tools like any `@tool`. Swap a server and the agent code does not change — that is the whole value.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "s1",
+            "label": "MCP server: github"
+          },
+          {
+            "id": "s2",
+            "label": "MCP server: jira"
+          },
+          {
+            "id": "c",
+            "label": "MultiServerMCPClient"
+          },
+          {
+            "id": "t",
+            "label": "list of @tool"
+          },
+          {
+            "id": "a",
+            "label": "create_agent",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "s1",
+            "c"
+          ],
+          [
+            "s2",
+            "c"
+          ],
+          [
+            "c",
+            "t"
+          ],
+          [
+            "t",
+            "a"
+          ]
+        ],
+        "caption": "Tools are discovered at connect time, not hard-coded."
+      }
+    },
+    {
+      "id": "2026-11-29-17",
+      "bucket": "next",
+      "type": "code",
+      "topic": "tool-call-delta",
+      "title": "Reassemble streamed tool calls with `+=` — the chunks know how to merge.",
+      "body": "Each streamed chunk carries `tool_call_chunks` with partial `args` strings. Adding `AIMessageChunk`s together concatenates those fragments by index, and the summed chunk exposes parsed `tool_calls` once the JSON is complete. Never try to `json.loads` a single chunk.",
+      "why": "Live 'the agent is calling search(...)' UIs are built on this one operator.",
+      "code": {
+        "lang": "python",
+        "src": "gathered = None\nfor chunk in llm.stream(messages):\n    gathered = chunk if gathered is None else gathered + chunk\n    for tc in chunk.tool_call_chunks:\n        ui.show_partial(tc[\"name\"], tc[\"args\"])  # fragment\n\nfor call in gathered.tool_calls:        # fully parsed\n    run_tool(call[\"name\"], call[\"args\"])"
+      }
+    },
+    {
+      "id": "2026-11-29-18",
+      "bucket": "next",
+      "type": "code",
+      "topic": "summarization-middleware",
+      "title": "`SummarizationMiddleware` in five lines: a token budget and a keep-count.",
+      "body": "Set a trigger (tokens before summary) and a tail to keep verbatim. When history crosses the budget, the middleware summarises older turns with the given model and replaces them with one summary message, leaving the recent turns untouched. The agent code does not know it happened.",
+      "why": "This is how a support agent survives a 200-turn chat without a context-window error or a hand-rolled 'compress history' node.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.agents import create_agent\nfrom langchain.agents.middleware import SummarizationMiddleware\n\nagent = create_agent(\n    model=\"openai:gpt-5-mini\",\n    tools=tools,\n    middleware=[SummarizationMiddleware(\n        model=\"openai:gpt-5-mini\",\n        max_tokens_before_summary=4000,\n        messages_to_keep=20,\n    )],\n)"
+      }
+    },
+    {
+      "id": "2026-11-29-19",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "trajectory-evals",
+      "title": "Right answer, wrong route: trajectory evals catch what final-answer evals forgive.",
+      "body": "A trajectory evaluator reads the sequence of tool calls (and optionally their args) from the trace and compares it to an expected path — exact, in-order subset, or 'any order'. A run that reaches the correct answer after 11 redundant searches scores well on correctness and badly on trajectory.",
+      "quiz": {
+        "question": "Your agent's correctness score is 0.92 but p95 latency doubled this week. Final-answer evals show nothing. Which evaluator is most likely to explain it?",
+        "options": [
+          "A faithfulness scorer on the final answer",
+          "A trajectory evaluator comparing tool-call sequences to a reference path",
+          "A PII scorer on tool inputs",
+          "A human-labelled helpfulness rating"
+        ],
+        "answer": 1,
+        "explain": "Correct answers hide inefficient routes. A trajectory eval flags runs whose tool-call sequence diverges from the expected one (extra loops, repeated searches), which is exactly what doubles latency without changing correctness. The other scorers only look at content."
+      }
+    },
+    {
+      "id": "2026-11-29-20",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "langsmith-sandbox-volumes",
+      "title": "A sandbox volume is the *state* a stateless sandbox is missing.",
+      "body": "Sandboxes start clean every run — good for isolation, bad for a 2 GB repo clone or a warmed package cache. A volume is a mounted directory that outlives the sandbox: clone once, mount on every run. `langsmith sandboxes cp` and `ls` let you move files in and out from the shell.",
+      "why": "Coding agents spend most of their wall-clock on setup; a volume turns that into a one-time cost."
+    },
+    {
+      "id": "2026-11-29-21",
+      "bucket": "next",
+      "type": "code",
+      "topic": "langsmith-code-evaluators-default",
+      "title": "A code evaluator is one function: `(run, example) → {\"score\": ...}`.",
+      "body": "It runs in a sandbox next to the trace, so it can import, regex and compute — no LLM needed. Use it for the deterministic 80%: JSON validity, required fields, latency, forbidden strings. Save LLM judges for what code cannot decide.",
+      "why": "Code evaluators cost nothing per run and never disagree with themselves — put them first in every eval suite.",
+      "code": {
+        "lang": "python",
+        "src": "import json\n\ndef perform_eval(run, example):\n    out = run.outputs.get(\"answer\", \"\")\n    try:\n        obj = json.loads(out)\n    except ValueError:\n        return {\"score\": 0, \"comment\": \"not JSON\"}\n    ok = {\"status\", \"items\"} <= obj.keys()\n    return {\"score\": int(ok)}"
+      }
+    },
+    {
+      "id": "2026-11-29-22",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "reasoning-effort-standard",
+      "title": "`reasoning_effort` is now one knob across providers — set it per *call*, not per model.",
+      "body": "Pass `reasoning_effort=\"low\"|\"medium\"|\"high\"` to `init_chat_model` or `.bind()` and LangChain maps it to each provider's own parameter. The practical pattern: default low for routing and extraction, high only on the node that actually needs to think.",
+      "why": "Reasoning tokens are billed; a uniform knob makes 'high only on the planner node' a one-line change instead of three provider-specific ones."
+    },
+    {
+      "id": "2026-11-29-23",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "otel-span-metadata",
+      "title": "`otel.span.*` attributes ride into LangSmith as run metadata — one trace, two tools.",
+      "body": "Your services already emit OpenTelemetry spans. Set attributes with the `otel.span.` prefix and they appear as metadata on the LangSmith run, so you can filter traces by `request_id`, `tenant` or `deployment` without a second instrumentation layer.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "a",
+            "label": "API handler (OTel span)"
+          },
+          {
+            "id": "m",
+            "label": "otel.span.tenant=acme"
+          },
+          {
+            "id": "g",
+            "label": "agent run"
+          },
+          {
+            "id": "l",
+            "label": "LangSmith run metadata",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "a",
+            "m"
+          ],
+          [
+            "m",
+            "g"
+          ],
+          [
+            "g",
+            "l"
+          ]
+        ],
+        "caption": "Same ids in Grafana and LangSmith → one search joins them."
+      }
+    },
+    {
+      "id": "2026-11-29-24",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "langsmith-training-optout",
+      "title": "Terms change on 1 Dec: treat 'can the vendor train on my traces?' as a *config* question.",
+      "body": "Whatever the policy says, you control two switches: the workspace-level training opt-out and `hide_inputs`/`hide_outputs` in the tracer. Set both. The first is a contract; the second means the payload never leaves your process, so the contract never gets tested.",
+      "why": "Security review will ask this on day one. 'We hide inputs at the SDK and opted out at the workspace' is the complete answer."
+    },
+    {
+      "id": "2026-11-29-25",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "gateway-provider-key",
+      "title": "LangSmith Gateway: send *your own* provider key per request with `X-LangSmith-Provider-Key`.",
+      "body": "Until now the gateway held the provider keys. The new header lets a request bring its own — useful for multi-tenant apps where each customer pays with their own OpenAI/Anthropic key while you still get routing, policies and tracing in the middle. Set it once on the client via `default_headers`.",
+      "why": "'Bring your own key' is a common enterprise ask; this makes it a header instead of a fork of your gateway.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_openai import ChatOpenAI\n\nllm = ChatOpenAI(\n    model=\"gpt-5-mini\",\n    base_url=GATEWAY_URL,\n    api_key=LANGSMITH_KEY,          # authenticates to the gateway\n    default_headers={\n        \"X-LangSmith-Provider-Key\": tenant.openai_key,\n    },\n)"
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-11-29-26",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "gateway-cooldown",
+      "title": "Gateway cooldowns are now on by default: learn the failure, then stop sending to it.",
+      "body": "`GATEWAY_COOLDOWN_LEARN_ENABLED` watches provider errors and rate limits; `GATEWAY_COOLDOWN_ENFORCE_ENABLED` temporarily routes around a model that is failing. It is a circuit breaker at the gateway, so every app behind it benefits without code changes.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "r",
+            "label": "request"
+          },
+          {
+            "id": "g",
+            "label": "gateway"
+          },
+          {
+            "id": "l",
+            "label": "learn: 429/5xx rate"
+          },
+          {
+            "id": "p",
+            "label": "provider A (cooling)"
+          },
+          {
+            "id": "b",
+            "label": "provider B",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "r",
+            "g"
+          ],
+          [
+            "g",
+            "l"
+          ],
+          [
+            "l",
+            "p"
+          ],
+          [
+            "g",
+            "b"
+          ]
+        ],
+        "caption": "Enforce = skip A while it cools; traffic flows to B."
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-11-29-27",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "langsmith-mcp-server-tools",
+      "title": "The LangSmith MCP server grew write tools: `report_feedback`, `update_issue`, `update_evaluator`, `query_run_stats`.",
+      "body": "An agent (or your IDE assistant) connected to the LangSmith MCP server can now score runs, close issues and edit evaluators, not just read traces. `query_run_stats` returns aggregates (counts, latency, error rate) so the agent does not page through runs to compute them.",
+      "quiz": {
+        "question": "Your coding assistant is connected to the LangSmith MCP server. You ask: 'what was the error rate for the triage agent in the last hour?' Which tool should it reach for first?",
+        "options": [
+          "`list_runs` with a time filter, then count errors itself",
+          "`query_run_stats` — aggregates come back directly",
+          "`report_feedback` on each run",
+          "`update_issue` to open a ticket"
+        ],
+        "answer": 1,
+        "explain": "Paging thousands of runs through a model to count errors is slow, expensive and error-prone. query_run_stats exists precisely so the aggregate is computed server-side. The write tools (report_feedback, update_issue) come after you know there is something to report."
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-11-29-28",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "interrupt-error-classification",
+      "title": "LangSmith now shows `ParentCommand`, `GraphBubbleUp` and `NodeInterrupt` runs as *interrupted*, not *errored*.",
+      "body": "Those exceptions are LangGraph's control flow — a handoff to the parent graph or a pause for a human — but they used to paint the run red. The run status now says 'interrupted', so your error-rate dashboards stop counting every approval gate as a failure.",
+      "why": "If your alert on 'error rate > 5%' went quiet this week, this is why. Re-baseline it.",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-11-29-29",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "ollama-thinking-level",
+      "title": "langchain-ollama 1.2.0 (Nov 23): `reasoning` takes a *level*, not just on/off.",
+      "body": "Local reasoning models can now be told how hard to think. The `reasoning` argument on `ChatOllama` accepts a level alongside `True`/`False`; the release also raises the Ollama floor to 0.6.3 and drops Python 3.10. The thinking text still lands in `additional_kwargs[\"reasoning_content\"]`, not in `content`.",
+      "why": "Same shape as `reasoning_effort` on hosted models — the knob is converging across providers.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_ollama import ChatOllama\n\nllm = ChatOllama(\n    model=\"qwen3:8b\",\n    reasoning=\"high\",     # or True/False — check the 1.2.0 signature\n)\nmsg = llm.invoke(\"Plan a 3-step migration.\")\nprint(msg.additional_kwargs.get(\"reasoning_content\", \"\")[:200])\nprint(msg.content)"
+      },
+      "source": "https://releasebot.io/updates/langchain-ai"
+    },
+    {
+      "id": "2026-11-29-30",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "python-310-drop",
+      "title": "The Nov 23 release wave dropped Python 3.10 across a dozen `langchain-*` packages.",
+      "body": "`langchain-text-splitters` 1.2, `langchain-ollama` 1.2, `langchain-huggingface` 1.3, `langchain-qdrant` 1.2, `langchain-tests` 1.2 and more now require 3.11+. Several also raised their `langgraph` floor to 1.2.16. If your CI matrix still has 3.10, the next `pip install -U` is where it breaks.",
+      "why": "Pin `python_requires>=3.11` in your own project, or pin the pre-wave versions — do not let a resolver pick for you.",
+      "source": "https://releasebot.io/updates/langchain-ai"
+    }
+  ]
+}
