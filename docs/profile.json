@@ -1,6 +1,6 @@
 {
   "learner": "Parth",
-  "updated": "2026-11-29",
+  "updated": "2026-11-30",
   "goal": "AI engineer: LangChain, LangGraph, RAG, agentic systems, MLflow, observability and evals",
   "known": [
     "langchain-vs-langgraph",
@@ -85,13 +85,7 @@
     "langsmith-code-evaluators-default",
     "langsmith-training-optout",
     "reasoning-effort-standard",
-    "otel-span-metadata"
-  ],
-  "struggled_with": [
-    "langchain-vs-langgraph (initially felt too abstract — needs concrete analogies)",
-    "connecting chains, agents, multi-agent into one mental model"
-  ],
-  "next": [
+    "otel-span-metadata",
     "langsmith-user-groups-rename",
     "gateway-provider-key",
     "gateway-cooldown",
@@ -99,6 +93,23 @@
     "interrupt-error-classification",
     "ollama-thinking-level",
     "python-310-drop"
+  ],
+  "struggled_with": [
+    "langchain-vs-langgraph (initially felt too abstract — needs concrete analogies)",
+    "connecting chains, agents, multi-agent into one mental model"
+  ],
+  "next": [
+    "runtime-context",
+    "tool-retry-middleware",
+    "pii-middleware",
+    "langsmith-alerts",
+    "mlflow-make-judge",
+    "smithtune",
+    "eval-blank-answer-test",
+    "thread-history-select",
+    "thread-state-compression",
+    "evaluator-rules-cli",
+    "agent-server-dispatch-mode"
   ],
   "stack": [
     "LangChain",
