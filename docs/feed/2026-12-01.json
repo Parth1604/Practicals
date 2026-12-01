@@ -1,0 +1,426 @@
+{
+  "date": "2026-12-01",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-12-01-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "Ask *who holds the loop*. In a chain, your Python does. In a graph, the runtime does.",
+      "body": "A LangChain chain runs once, top to bottom, and returns. If you want to go round again you write the `while` yourself — and now *you* own retries, pausing, and crash recovery. LangGraph takes the loop away from you: it decides the next node, checkpoints after every step, and can stop in the middle and come back a week later. That is the whole trade: less control over the loop, in exchange for a loop that survives.",
+      "why": "Interview answer in one line: 'LangGraph is a runtime for loops; LangChain is a library for the steps inside them.'"
+    },
+    {
+      "id": "2026-12-01-02",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "agent-ladder",
+      "title": "Climbing *down* the ladder costs something too.",
+      "body": "A supervisor with three specialists is slower than one agent with twelve tools, so teams sometimes collapse the system back to a single agent. Before you do, name what rung 3 was buying you — the answer is rarely 'routing'.",
+      "quiz": {
+        "question": "You replace a supervisor + 3 specialist agents with ONE agent holding all 12 tools, to cut latency. What do you lose?",
+        "options": [
+          "The ability to loop — single agents cannot call tools repeatedly",
+          "Separate prompts and context windows per specialist — now 12 tool descriptions compete in one prompt",
+          "Checkpointing — only multi-agent graphs can be checkpointed",
+          "Streaming — single agents cannot stream tokens"
+        ],
+        "answer": 1,
+        "explain": "Rung 3 exists to *isolate context*: each specialist sees only its own instructions and 3–4 tools, so tool selection stays sharp. Flatten it and every tool description is in every call — more tokens per step and more wrong-tool picks. Loops, checkpoints and streaming are all available on every rung; context isolation is the thing only the ladder gives you."
+      }
+    },
+    {
+      "id": "2026-12-01-03",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "react-pattern",
+      "title": "The ReAct loop is eight lines when you write it by hand — and you should, once.",
+      "body": "`bind_tools` makes the model emit `tool_calls`; `tool.invoke(call)` turns one call into a `ToolMessage`. Everything `create_agent` adds (middleware, limits, structured output) sits on top of exactly this loop.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_core.messages import HumanMessage\n\nllm = model.bind_tools([search])\nmsgs = [HumanMessage(\"Who won the 2024 Tour de France?\")]\nwhile True:\n    ai = llm.invoke(msgs)\n    msgs.append(ai)\n    if not ai.tool_calls:          # model answered -> exit\n        break\n    for call in ai.tool_calls:\n        msgs.append(search.invoke(call))  # -> ToolMessage"
+      },
+      "why": "When a prod agent misbehaves you debug *this* loop, not the framework. Knowing the exit condition (`no tool_calls`) explains most 'why did it stop?' tickets."
+    },
+    {
+      "id": "2026-12-01-04",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "tools-docstring",
+      "title": "Per-argument descriptions live in `args_schema`, not in the docstring.",
+      "body": "The docstring describes *when* to call the tool. Each `Field(description=...)` describes *what to pass*. Both end up in the JSON schema the model reads — but only the schema version is attached to the right argument.",
+      "code": {
+        "lang": "python",
+        "src": "from pydantic import BaseModel, Field\nfrom langchain_core.tools import tool\n\nclass TicketArgs(BaseModel):\n    ticket_id: str = Field(description=\"Zendesk id, e.g. 'ZD-4821'\")\n    include_notes: bool = Field(False, description=\"Also return internal notes\")\n\n@tool(args_schema=TicketArgs)\ndef get_ticket(ticket_id: str, include_notes: bool = False) -> dict:\n    \"\"\"Fetch ONE support ticket. Use when the user quotes a ticket id.\"\"\"\n    ..."
+      },
+      "why": "Models call tools with the wrong format far more often than the wrong tool. An example value in the description (`'ZD-4821'`) fixes most of that for free."
+    },
+    {
+      "id": "2026-12-01-05",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "send-fanout",
+      "title": "`Send` is born in a *conditional edge* — that is where the list of workers gets decided.",
+      "body": "A normal edge goes to one node. A conditional edge can return a *list of Send objects*, one per worker, each with its own payload. The reducer on `summaries` is what turns eight parallel returns into one list.",
+      "code": {
+        "lang": "python",
+        "src": "from operator import add\nfrom typing import Annotated, TypedDict\nfrom langgraph.graph import StateGraph, START, END\nfrom langgraph.types import Send\n\nclass State(TypedDict):\n    docs: list[str]\n    summaries: Annotated[list[str], add]   # reducer: 8 returns -> 1 list\n\ng = StateGraph(State)\ng.add_node(\"summarise\", lambda s: {\"summaries\": [llm.invoke(s[\"doc\"]).content]})\ng.add_conditional_edges(START, lambda s: [Send(\"summarise\", {\"doc\": d}) for d in s[\"docs\"]])\ng.add_edge(\"summarise\", END)"
+      },
+      "why": "The number of workers is unknown until runtime — that is exactly why it cannot be a static edge."
+    },
+    {
+      "id": "2026-12-01-06",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "interrupt",
+      "title": "Side effects above `interrupt()` run again on resume. Count them.",
+      "body": "`interrupt()` does not freeze the Python frame. On resume the *node* is re-executed from the top and the saved answer is returned when `interrupt()` is reached again. Anything before that line happens twice.",
+      "quiz": {
+        "question": "A node does: `requests.post(audit_url, ...)` then `ok = interrupt('approve?')`. A human approves two hours later. How many times did the POST run?",
+        "options": [
+          "Once — the node is paused at the interrupt",
+          "Twice — the node re-runs from the top on resume",
+          "Zero — interrupts cancel earlier side effects",
+          "Depends on `durability=`"
+        ],
+        "answer": 1,
+        "explain": "The interrupt is implemented by raising out of the node and re-running it later; only the `interrupt()` call itself is memoised. So the POST fires once before the pause and once on resume. Fix: move side effects *below* the interrupt, into a following node, or make them idempotent. `durability` controls when checkpoints are written, not how nodes resume."
+      }
+    },
+    {
+      "id": "2026-12-01-07",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "rag-eval",
+      "title": "Recall asks 'is it there?'. Precision asks 'is it *near the top*?'.",
+      "body": "Contextual recall checks whether the needed facts appear anywhere in the retrieved set. Contextual precision is rank-aware: the right chunks must appear *before* the irrelevant ones. A retriever can score 1.0 on one and badly on the other.",
+      "quiz": {
+        "question": "Your retriever returns 20 chunks. The 2 chunks that answer the question are ALWAYS present — ranked 15 and 18. Which metric drops?",
+        "options": [
+          "Contextual recall",
+          "Contextual precision",
+          "Faithfulness",
+          "Answer relevancy"
+        ],
+        "answer": 1,
+        "explain": "Recall is satisfied (the facts are in the set). Precision penalises relevant chunks sitting below irrelevant ones — and in practice the LLM also pays attention to position, so answers degrade. The fix is a reranker or a smaller `k`, not a different embedding model. Faithfulness and relevancy grade the *answer*, not retrieval."
+      }
+    },
+    {
+      "id": "2026-12-01-08",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "prompt-versioning",
+      "title": "`pull_prompt('name:commit')` pins it. `name` alone means *latest* — and latest moves under you.",
+      "body": "A LangSmith prompt is a git-like object: every save is a commit. Pulling by name follows the head; pulling by `name:<hash>` is reproducible. Put the hash in the trace metadata so every run says which prompt wrote it.",
+      "code": {
+        "lang": "python",
+        "src": "from langsmith import Client\n\nPROMPT_REF = \"triage-prompt:3f2a9c1\"       # name:commit\nprompt = Client().pull_prompt(PROMPT_REF)\nchain = prompt | model\n\nresult = chain.invoke(\n    {\"ticket\": text},\n    config={\"metadata\": {\"prompt_ref\": PROMPT_REF}},\n)"
+      },
+      "why": "'Accuracy dropped on Tuesday' is a 10-second question when every trace carries `prompt_ref`, and a day-long one when it does not."
+    },
+    {
+      "id": "2026-12-01-09",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "observability-lanes",
+      "title": "One evaluator, three triggers: a pytest call, a CI dataset run, an online rule.",
+      "body": "The function that scores 'did the answer stay inside the context?' should be the same code in all three lanes. What differs is who calls it and on what: dev calls it on one example while iterating; CI calls it over the pinned dataset with `evaluate()`; prod calls it on a sample of live traces via an online rule. Three lanes, zero copies of the logic.",
+      "why": "If the online evaluator and the CI evaluator disagree, you cannot tell whether prod regressed or the judge did. Same code removes the ambiguity."
+    },
+    {
+      "id": "2026-12-01-10",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "deep-agents-pattern",
+      "title": "Four parts, one purpose: keep the main context window small.",
+      "body": "A deep agent is a planning tool (the to-do list), sub-agents (separate context windows for noisy work), a filesystem (where big artefacts live instead of in the prompt), and a long system prompt (the operating manual). Each one exists to stop something from entering the main model's context.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          { "id": "main", "label": "main agent (small context)" },
+          { "id": "todo", "label": "write_todos → plan, not memory" },
+          { "id": "sub", "label": "sub-agent → noisy work elsewhere" },
+          { "id": "fs", "label": "filesystem → big outputs on disk" },
+          { "id": "ans", "label": "short final answer", "kind": "terminal" }
+        ],
+        "edges": [["main", "todo"], ["main", "sub"], ["main", "fs"], ["main", "ans"]],
+        "caption": "Every arrow out of `main` is context being pushed *away* from it."
+      }
+    },
+    {
+      "id": "2026-12-01-11",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "eval-datasets-in-ci",
+      "title": "A dataset is a regression suite: it only grows, and each row came from a real failure.",
+      "body": "Treat the eval dataset like `tests/`. Nobody writes 500 synthetic examples up front; you add one row every time production does something wrong, with the trace's inputs and the *corrected* output. After three months the dataset is a map of every way the agent has failed — and CI refuses any change that reopens one of them.",
+      "why": "Interviewers ask 'how do you build the eval set?'. The honest answer is 'from the bug reports' — and a pipeline that turns a bad trace into an example in one command."
+    },
+    {
+      "id": "2026-12-01-12",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "model-routing-for-cost",
+      "title": "The router needs a *cheap* signal — token count, tool count, a 50ms classifier — never the big model.",
+      "body": "If you ask the expensive model 'is this hard?' you have already paid for it. Good routing features cost nothing: prompt length, whether tools are bound, a regex for code blocks, the user's tier, or a tiny classifier trained on last month's traces labelled with 'did the cheap model pass the judge?'. The decision must be cheaper than the cheapest branch.",
+      "why": "This is the question behind `ModelRouterMiddleware`-style designs: the middleware is trivial, the *signal* is the engineering."
+    },
+    {
+      "id": "2026-12-01-13",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "runtime-context",
+      "title": "Three homes for data: State changes per step, Context is fixed per run, Store outlives the run.",
+      "body": "State is what nodes read and write — it is checkpointed. Context (`context_schema`) is passed once at `invoke(..., context=...)`, is read-only, and is *not* part of the checkpoint. Store is cross-thread memory with a lifetime of its own. Put each value where its lifetime matches: `messages` in State, `user_id` and `db_conn` in Context, `user_preferences` in Store.",
+      "why": "Most 'state is bloated' problems are things that belonged in Context — they never change, so checkpointing them 40 times per run is pure waste."
+    },
+    {
+      "id": "2026-12-01-14",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "runtime-context",
+      "title": "State, Context or Store? Pick by *lifetime* and *who may write it*.",
+      "body": "A quick rule: if a node should be able to change it → State. If it is constant for the whole run and nodes must not mutate it → Context. If it must survive this thread and be seen by others → Store.",
+      "quiz": {
+        "question": "Where should `tenant_id` live for a multi-tenant agent, given that no node may ever change it and every tool needs it?",
+        "options": [
+          "In State, so it is checkpointed with everything else",
+          "In Context via `context_schema`, read with `Runtime[Ctx]` in nodes and tools",
+          "In the Store under namespace ('tenants',)",
+          "As a tool argument the model fills in"
+        ],
+        "answer": 1,
+        "explain": "Context is immutable per run and not checkpointed — exactly right for an identity that must not drift. State would let a buggy node overwrite it. Store is for memory across threads, not per-request identity. Letting the model fill it in is a security hole: the model could name another tenant."
+      }
+    },
+    {
+      "id": "2026-12-01-15",
+      "bucket": "next",
+      "type": "code",
+      "topic": "tool-retry-middleware",
+      "title": "`tools=` + `retry_on=` — retry the flaky tool, leave the deterministic one alone.",
+      "body": "Retrying a parser on a `ValueError` just raises it three times slower. Scope `ToolRetryMiddleware` to the tools that talk to the network and the exceptions that are transient.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.agents import create_agent\nfrom langchain.agents.middleware import ToolRetryMiddleware\n\nagent = create_agent(\n    model,\n    tools=[parse_invoice, fetch_page],\n    middleware=[ToolRetryMiddleware(\n        max_retries=3, backoff_factor=2.0, initial_delay=1.0,\n        tools=[\"fetch_page\"],\n        retry_on=(TimeoutError, ConnectionError),\n    )],\n)"
+      },
+      "why": "Same rule as `RetryPolicy(retry_on=...)` at node level: retry what is transient, surface what is a bug."
+    },
+    {
+      "id": "2026-12-01-16",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "pii-middleware",
+      "title": "`hash` is the strategy that keeps *identity* without keeping *data*.",
+      "body": "`block` refuses the message. `redact` swaps every email for `[EMAIL]` — all customers become indistinguishable. `mask` keeps a few characters — a partial leak. `hash` replaces the value with a deterministic token, so the same email always becomes the same token.",
+      "quiz": {
+        "question": "Emails must never reach the LLM provider, but the agent must still tell 'the same customer' apart across turns. Which `PIIMiddleware` strategy?",
+        "options": [
+          "block",
+          "redact",
+          "mask",
+          "hash"
+        ],
+        "answer": 3,
+        "explain": "Hashing is deterministic: `a@x.com` → the same token every time, so the model can refer back to it, but the provider never sees the address. Redaction loses identity, masking leaks part of it, blocking stops the conversation. Choose the strategy by asking 'what does the model still need to *do* with this value?'"
+      }
+    },
+    {
+      "id": "2026-12-01-17",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "langsmith-alerts",
+      "title": "An alert is the last hop of a pipeline you already built.",
+      "body": "Traces arrive → an online evaluator scores a sample → the score lands as feedback → an alert rule watches a threshold over a window → it pages someone. If any earlier hop is missing (no evaluator, no feedback key), the alert has nothing to watch.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          { "id": "tr", "label": "prod traces" },
+          { "id": "ev", "label": "online evaluator (10% sample)" },
+          { "id": "fb", "label": "feedback: faithfulness" },
+          { "id": "rule", "label": "rule: avg < 0.8 over 15 min" },
+          { "id": "pg", "label": "webhook / PagerDuty", "kind": "terminal" }
+        ],
+        "edges": [["tr", "ev"], ["ev", "fb"], ["fb", "rule"], ["rule", "pg"]],
+        "caption": "Latency and error-rate alerts skip the evaluator hop; quality alerts cannot."
+      }
+    },
+    {
+      "id": "2026-12-01-18",
+      "bucket": "next",
+      "type": "code",
+      "topic": "mlflow-make-judge",
+      "title": "`{{ expectations }}` is the third template slot — it is how `make_judge` sees your ground truth.",
+      "body": "`{{ inputs }}` and `{{ outputs }}` make a reference-free judge. Add `{{ expectations }}` and the same judge becomes reference-based, reading the expected answer from the dataset row.",
+      "code": {
+        "lang": "python",
+        "src": "import mlflow\nfrom mlflow.genai.judges import make_judge\n\ncorrect = make_judge(\n    name=\"matches_expected\",\n    instructions=(\"Does {{ outputs }} state the same facts as \"\n                  \"{{ expectations }}? Ignore wording. Answer pass or fail.\"),\n    model=\"openai:/gpt-5-mini\",\n)\n\nmlflow.genai.evaluate(data=rows, predict_fn=app, scorers=[correct])"
+      },
+      "why": "Reference-free judges drift with the model's mood; a reference-based one is anchored to your dataset. Keep both — they fail differently."
+    },
+    {
+      "id": "2026-12-01-19",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "smithtune",
+      "title": "SmithTune is only as good as the outcome signal that picks the trajectories.",
+      "body": "The pipeline is: outcomes label traces → the top trajectories become training data → an open model is fine-tuned → the tuned model is compared on an eval set. Every step downstream inherits the quality of step one. If your 'outcome' is a thumbs-up button nobody presses, you are tuning on noise.",
+      "why": "Before you fine-tune, spend a week making the outcome signal honest: a merged PR, a resolved ticket, a judge you have validated against humans."
+    },
+    {
+      "id": "2026-12-01-20",
+      "bucket": "next",
+      "type": "code",
+      "topic": "eval-blank-answer-test",
+      "title": "Unit-test the evaluator: a blank answer must score low, every time.",
+      "body": "An evaluator is code, so it gets tests. The cheapest one: feed it an empty output and assert it fails. Add a second case with a confident *wrong* answer. If either passes, the metric is measuring fluency, not correctness.",
+      "code": {
+        "lang": "python",
+        "src": "import pytest\nfrom evals import faithfulness, correctness  # (run, example) -> {\"score\": float}\n\nBLANK = {\"outputs\": {\"answer\": \"\"}}\nWRONG = {\"outputs\": {\"answer\": \"Paris is the capital of Spain.\"}}\n\n@pytest.mark.parametrize(\"ev\", [faithfulness, correctness])\n@pytest.mark.parametrize(\"run\", [BLANK, WRONG])\ndef test_bad_answers_score_low(ev, run, example):\n    assert ev(run, example)[\"score\"] < 0.5"
+      },
+      "why": "Run this in the same CI job as the agent evals. An evaluator that cannot fail a blank answer gates nothing."
+    },
+    {
+      "id": "2026-12-01-21",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "thread-history-select",
+      "title": "Pair `select` with `limit=1`: the cheapest 'where is this thread right now?' probe.",
+      "body": "History is returned newest-first. `limit=1` gives you the latest checkpoint; `select=['metadata','next']` keeps the payload to a few hundred bytes instead of the full `values.messages`. That is all a dashboard needs to show 'waiting on human at node X'.",
+      "why": "Ops pages poll this every few seconds across thousands of threads. Bytes per call is the difference between a cheap page and a noisy one."
+    },
+    {
+      "id": "2026-12-01-22",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "thread-state-compression",
+      "title": "Compression is negotiated by the *client*: `Accept-Encoding` goes out, `Content-Encoding` comes back.",
+      "body": "The server only compresses when you ask. `httpx` and `requests` send `Accept-Encoding` by default and decompress for you, so a long `messages` list shrinks 5–10× on the wire with no code change. Where it does *not* happen: hand-rolled clients, some serverless fetch wrappers, and proxies that strip the header.",
+      "why": "Check one thing before blaming the Agent Server for slow state reads: does your response carry `Content-Encoding: br` or `gzip`?"
+    },
+    {
+      "id": "2026-12-01-23",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "evaluator-rules-cli",
+      "title": "30-day retention makes rule outcomes *signals*, not *records* — export them if you need an audit trail.",
+      "body": "Online evaluator rule outcome data is deleted after 30 days. Fine for alerting and dashboards; useless when an auditor asks about March. If a rule's verdicts matter for compliance, write the feedback to a dataset or your warehouse on a schedule, keyed by run id.",
+      "why": "Ties back to the ISO 42001 cards: evidence has a retention requirement, and 30 days is shorter than any audit cycle."
+    },
+    {
+      "id": "2026-12-01-24",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "agent-server-dispatch-mode",
+      "title": "`N_JOBS_PER_WORKER` is the budget; `N_PROCESSES` is how you slice it.",
+      "body": "In multi-process dispatch, `N_JOBS_PER_WORKER` (default 10) is the total concurrent runs a worker replica may hold. `N_PROCESSES` (default 1) splits that capacity across executor processes, which are now shared across runs. CPU-bound nodes get a process of their own; the event loop keeps serving streams.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          { "id": "w", "label": "worker replica — N_JOBS_PER_WORKER=10" },
+          { "id": "p1", "label": "process 1 — 5 runs" },
+          { "id": "p2", "label": "process 2 — 5 runs" },
+          { "id": "loop", "label": "event loop stays free for streaming", "kind": "terminal" }
+        ],
+        "edges": [["w", "p1"], ["w", "p2"], ["p1", "loop"], ["p2", "loop"]],
+        "caption": "N_PROCESSES=2 → each process carries half the budget."
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-01-25",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "mcp-distributed-tracing",
+      "title": "New in LangSmith: `wrap_mcp_client` / `wrap_mcp_server` — one trace across the MCP boundary.",
+      "body": "Each tool call is recorded as a `tool` run. With `distributed_tracing=True` on *both* sides, the server's run nests under the client's, so an agent trace shows what happened inside the MCP server instead of a black-box tool call. Requires `mcp>=2`.",
+      "code": {
+        "lang": "python",
+        "src": "# agent side\nfrom langsmith.integrations.mcp import wrap_mcp_client\nsession = wrap_mcp_client(session, distributed_tracing=True)\n\n# MCP server side\nfrom langsmith.integrations.mcp import wrap_mcp_server\nmcp = wrap_mcp_server(mcp, distributed_tracing=True)"
+      },
+      "why": "Same trick as distributed tracing in microservices: the trace id travels in the request, the child span is created remotely. The MCP server becomes debuggable from the agent's trace.",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-01-26",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "experiments-compare-cli",
+      "title": "Two new CLI verbs close the loop: `examples create --from-run`, then `experiments compare`.",
+      "body": "`examples create --from-run <run-id>` turns any run — including a failed one — into a dataset example, copying inputs/outputs and linking back to the trace; `--skip-duplicates` ignores inputs already present. `experiments compare BASELINE CANDIDATE` diffs feedback scores and run stats and lists the examples that got *worse*.",
+      "code": {
+        "lang": "bash",
+        "src": "# 1. a bad prod trace becomes a regression example\nlangsmith examples create --from-run $RUN_ID \\\n  --dataset triage-regressions --skip-duplicates\n\n# 2. after the fix: which examples regressed vs the pinned baseline?\nlangsmith experiments compare exp-v12-baseline exp-v13 --limit 20 --json"
+      },
+      "why": "This is the 'dataset only grows' card made executable. Both commands belong in a Makefile, not in someone's memory.",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-01-27",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "thread-metadata-any",
+      "title": "Agent Server: `metadata_any` adds OR to thread search — combine it with `metadata` for AND-plus-OR.",
+      "body": "`metadata` matches threads whose metadata contains *all* the given keys. The new `metadata_any` takes a list of objects and matches threads that satisfy *at least one*. Together: 'tenant acme AND (tier gold OR tier platinum)'. Thread count accepts the same filter.",
+      "code": {
+        "lang": "python",
+        "src": "import httpx\n\nr = httpx.post(f\"{URL}/threads/search\", headers={\"x-api-key\": KEY}, json={\n    \"metadata\": {\"tenant\": \"acme\"},                        # AND\n    \"metadata_any\": [{\"tier\": \"gold\"}, {\"tier\": \"platinum\"}],  # OR\n    \"limit\": 50,\n})\nthreads = r.json()"
+      },
+      "why": "Before this you fetched both tiers separately and merged client-side — two round trips and a pagination headache.",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-01-28",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "feedback-queued-run-id",
+      "title": "Behaviour change: feedback sent with *only* a run id is now queued — expect it 15–35 s later.",
+      "body": "LangSmith now accepts feedback that identifies a run by id alone, but processes it asynchronously. Feedback that carries the full run coordinates (trace id, project) still lands synchronously. Also new: thread-level feedback — pass a thread id plus project to score a whole conversation.",
+      "quiz": {
+        "question": "A webhook calls `create_feedback(run_id=..., key='thumbs', score=1)` and immediately reads feedback for that run to confirm. Since this week the read comes back empty. Why?",
+        "options": [
+          "The API key lost `feedback:write`",
+          "Run-id-only feedback is queued and appears 15–35 s later — the read raced it",
+          "`thumbs` is no longer a valid feedback key",
+          "The run was cancelled, so feedback is dropped"
+        ],
+        "answer": 1,
+        "explain": "It is eventual consistency, not an error. Either stop read-after-write confirmation, or send full run coordinates (trace id + project) to stay on the synchronous path. Treat feedback like metrics ingestion: fire and forget, verify on a dashboard, not inline."
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-01-29",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "transcript-stream-mode",
+      "title": "`stream_modes=transcript`: the stream speaks in *turns* and *items* — and `reset` means history was rewritten.",
+      "body": "`GET /threads/{id}/stream?stream_modes=transcript` emits `turn`, `item` and `delta` events — the same vocabulary as the transcript endpoint, now live. Resume with `after` or `Last-Event-ID`. A `reset` event says the thread was forked or time-travelled: throw away your cursor and re-read the transcript page.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          { "id": "s", "label": "stream?stream_modes=transcript" },
+          { "id": "t", "label": "turn" },
+          { "id": "i", "label": "item" },
+          { "id": "d", "label": "delta (tokens)" },
+          { "id": "r", "label": "reset → re-read page", "kind": "terminal" }
+        ],
+        "edges": [["s", "t"], ["t", "i"], ["i", "d"], ["s", "r"]],
+        "caption": "Chat UIs render turns/items; `reset` is the 410 Gone of streaming."
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-01-30",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "tool-gateway-simulator",
+      "title": "Tool Gateway simulator: run every policy check *without* calling the tool.",
+      "body": "The Tools page gained a Simulator tab. Feed it a tool call and it shows each gateway step — auth, OIDC claim policies (block or require approval by a `roles`/`groups` claim), approval gates — in order. Check-only mode stops before the real tool executes. Same week: per-server OAuth scopes for MCP servers sharing one Agent Auth connection.",
+      "why": "Guardrails need a dry run like code needs a test. 'Would this call from a contractor token be blocked?' is now a click, not a prod experiment.",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    }
+  ]
+}

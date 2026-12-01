@@ -1,6 +1,6 @@
 {
   "learner": "Parth",
-  "updated": "2026-11-30",
+  "updated": "2026-12-01",
   "goal": "AI engineer: LangChain, LangGraph, RAG, agentic systems, MLflow, observability and evals",
   "known": [
     "langchain-vs-langgraph",
@@ -92,13 +92,7 @@
     "langsmith-mcp-server-tools",
     "interrupt-error-classification",
     "ollama-thinking-level",
-    "python-310-drop"
-  ],
-  "struggled_with": [
-    "langchain-vs-langgraph (initially felt too abstract — needs concrete analogies)",
-    "connecting chains, agents, multi-agent into one mental model"
-  ],
-  "next": [
+    "python-310-drop",
     "runtime-context",
     "tool-retry-middleware",
     "pii-middleware",
@@ -110,6 +104,18 @@
     "thread-state-compression",
     "evaluator-rules-cli",
     "agent-server-dispatch-mode"
+  ],
+  "struggled_with": [
+    "langchain-vs-langgraph (initially felt too abstract — needs concrete analogies)",
+    "connecting chains, agents, multi-agent into one mental model"
+  ],
+  "next": [
+    "mcp-distributed-tracing",
+    "experiments-compare-cli",
+    "thread-metadata-any",
+    "feedback-queued-run-id",
+    "transcript-stream-mode",
+    "tool-gateway-simulator"
   ],
   "stack": [
     "LangChain",
