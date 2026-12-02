@@ -1,0 +1,561 @@
+{
+  "date": "2026-12-02",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-12-02-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "Throw an exception in each and watch what happens — that is the difference.",
+      "body": "In a LangChain chain an exception unwinds the Python stack: the run is gone, and the only way back is to call it again from the start. In a LangGraph graph the exception lands *after* a checkpoint: the state up to the failing node is saved, and `invoke(None, config)` on the same thread picks up from there. Same code inside the node; a different answer to 'what survives a failure'.",
+      "why": "Interview framing: LangChain gives you composition, LangGraph gives you *recoverability*. If a workflow would make you write a retry loop with saved progress, that is the signal to reach for a graph."
+    },
+    {
+      "id": "2026-12-02-02",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "agent-ladder",
+      "title": "Each rung is the rung below it, wrapped as a tool.",
+      "body": "A chain becomes a tool when you give it a name and a docstring. An agent calls tools in a loop. A supervisor is an agent whose tools are *other agents*. Nothing new appears at any rung — only another layer of 'decide, then call'. That is why one checkpointer, one tracer and one eval harness cover all three.",
+      "why": "This is the one mental model that connects chains, agents and multi-agent: *wrap, then let a model choose*. If you can explain a handoff as 'a tool that returns Command(goto=...)', you have it.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "chain",
+            "label": "chain: prompt | model | parser"
+          },
+          {
+            "id": "tool",
+            "label": "@tool wraps the chain"
+          },
+          {
+            "id": "agent",
+            "label": "agent: model picks tools in a loop"
+          },
+          {
+            "id": "tool2",
+            "label": "@tool wraps the agent (handoff)"
+          },
+          {
+            "id": "sup",
+            "label": "supervisor: model picks agents",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "chain",
+            "tool"
+          ],
+          [
+            "tool",
+            "agent"
+          ],
+          [
+            "agent",
+            "tool2"
+          ],
+          [
+            "tool2",
+            "sup"
+          ]
+        ],
+        "caption": "chains → agents → multi-agent is one idea applied three times"
+      }
+    },
+    {
+      "id": "2026-12-02-03",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "lcel",
+      "title": "`.batch()` parallelism is a config knob, not a thread pool you write.",
+      "body": "Every Runnable has `.batch()` and `.abatch()`. The concurrency lives in `config['max_concurrency']` and is inherited by every step of the chain — so one number caps your calls to the provider for the whole pipeline.",
+      "why": "Offline eval runs and backfills hit rate limits first. `max_concurrency` + `return_exceptions=True` is the two-line version of 'be polite and keep going'.",
+      "code": {
+        "lang": "python",
+        "src": "chain = prompt | model | parser\n\nquestions = [{\"q\": q} for q in load_questions()]  # 500 items\nanswers = chain.batch(\n    questions,\n    config={\"max_concurrency\": 8},   # at most 8 in flight, chain-wide\n    return_exceptions=True,           # one failure does not kill the batch\n)\nbad = [i for i, a in enumerate(answers) if isinstance(a, Exception)]"
+      }
+    },
+    {
+      "id": "2026-12-02-04",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "supervisor-pattern",
+      "title": "The supervisor's context grows with every specialist's *full* output — unless you decide otherwise.",
+      "body": "In a shared-`messages` supervisor graph, each specialist appends everything it produced: tool calls, tool results, drafts. The supervisor then reasons over all of it on every routing step. The usual fix is to let specialists return a *summary* to the shared state and keep their working messages private.",
+      "quiz": {
+        "question": "A research supervisor routes to 3 specialists. By the 6th hop the supervisor's prompt is 40k tokens and it starts routing wrongly. Best fix?",
+        "options": [
+          "Raise the supervisor's model context window",
+          "Give each specialist a private message list and append only a short result to the shared state",
+          "Replace the supervisor with a fixed sequence of the 3 specialists",
+          "Lower the supervisor's temperature so it routes more consistently"
+        ],
+        "answer": 1,
+        "explain": "The symptom is context pollution, not model quality. Specialists should be subgraphs with their own `messages` key (or a `Send` with private state) and return a compact `result` to the shared schema. A bigger window delays the problem and costs more per hop; a fixed sequence throws away the adaptive routing you built the supervisor for."
+      }
+    },
+    {
+      "id": "2026-12-02-05",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "reducers",
+      "title": "When `operator.add` is wrong, write a 3-line reducer: a dict of results keyed by worker.",
+      "body": "Lists append; dicts need a merge. A reducer is any `(left, right) -> merged` function, so parallel workers can each return `{\"results\": {worker_id: value}}` and the graph merges them without a last-writer-wins race.",
+      "why": "Fan-out bugs are almost always 'two nodes wrote the same key in one superstep'. A reducer turns that from an `InvalidUpdateError` into a merge you control.",
+      "code": {
+        "lang": "python",
+        "src": "from typing import Annotated, TypedDict\n\ndef merge(left: dict, right: dict) -> dict:\n    return {**left, **right}          # right wins on key clash\n\nclass State(TypedDict):\n    results: Annotated[dict, merge]\n\ndef worker(state):                     # runs in parallel via Send\n    return {\"results\": {state[\"id\"]: do_work(state[\"id\"])}}"
+      }
+    },
+    {
+      "id": "2026-12-02-06",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "checkpointing",
+      "title": "Checkpoints form a *tree*, not a list — `update_state` and time-travel create branches.",
+      "body": "Every checkpoint carries its `parent` id. Replaying from an older `checkpoint_id` in the config, or calling `graph.update_state(...)`, writes a new checkpoint whose parent is the old one — the thread forks. `get_state_history()` shows you the branch you are on; the other branch still exists under the same `thread_id`.",
+      "why": "This is how 'edit the agent's last tool call and re-run' works in LangGraph Studio. In interviews: thread_id = the conversation, checkpoint_id = a specific point in it, and the two together address one node of the tree."
+    },
+    {
+      "id": "2026-12-02-07",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "streaming-modes",
+      "title": "`values` is the whole state after each step. `updates` is only what the node changed.",
+      "body": "Both are per-superstep. `values` re-sends every key every time (easy to render, heavy on big state). `updates` yields `{node_name: patch}` — the same dict the node returned — so you also learn *which* node ran.",
+      "quiz": {
+        "question": "You want a live log line per step: 'node X wrote keys A, B'. State holds a 2MB `documents` list. Which `stream_mode`?",
+        "options": [
+          "values",
+          "updates",
+          "messages",
+          "debug"
+        ],
+        "answer": 1,
+        "explain": "`updates` gives `{node: {keys...}}` per step — exactly the name and the patch, without re-streaming the 2MB list each time. `values` would send the full state on every step; `messages` streams LLM tokens, not state; `debug` is verbose internals for Studio-style tooling."
+      }
+    },
+    {
+      "id": "2026-12-02-08",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "hybrid-search",
+      "title": "Reciprocal Rank Fusion in six lines — rank, not score, is what you combine.",
+      "body": "BM25 scores and cosine similarities live on different scales, so adding them is meaningless. RRF ignores scores and sums `1/(k + rank)` per document across the lists. `k≈60` keeps a single top-1 from dominating.",
+      "why": "Most 'hybrid search' questions in interviews are really 'how do you merge two rankings?'. RRF is the answer that needs no tuning; weighted fusion is the follow-up.",
+      "code": {
+        "lang": "python",
+        "src": "from collections import defaultdict\n\ndef rrf(*ranked_lists, k=60):\n    scores = defaultdict(float)\n    for docs in ranked_lists:               # e.g. bm25_hits, vector_hits\n        for rank, doc in enumerate(docs, 1):\n            scores[doc.id] += 1 / (k + rank)\n    return sorted(scores, key=scores.get, reverse=True)\n\nfused = rrf(bm25.invoke(q), vectors.invoke(q))[:20]"
+      }
+    },
+    {
+      "id": "2026-12-02-09",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "mlflow-tracing",
+      "title": "`autolog()` traces the framework. `@mlflow.trace` traces *your* code. Nest them.",
+      "body": "`mlflow.langchain.autolog()` captures every chain, model and retriever span for free, but your pre-processing, cache lookups and post-filters are invisible to it. Decorate those with `@mlflow.trace(span_type=...)` and they become parent or sibling spans in the same trace — one tree that shows both the framework's work and yours.",
+      "why": "When latency is 'somewhere in our code, not the LLM', a trace with only framework spans cannot tell you where. Your own spans are the missing rows in that table."
+    },
+    {
+      "id": "2026-12-02-10",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "token-cost-tracking",
+      "title": "Streamed responses report tokens on the *last* chunk — and only if you asked.",
+      "body": "`usage_metadata` is attached to the final `AIMessageChunk`, not spread across tokens. Some providers only include it when the request opts in: `ChatOpenAI(stream_usage=True)`. Sum chunks with `+` and the usage rides along on the merged message.",
+      "quiz": {
+        "question": "Your cost dashboard shows 0 tokens for every streamed run but correct numbers for `invoke()`. Most likely cause?",
+        "options": [
+          "Streaming is free on this provider",
+          "`stream_usage=True` was not set, so the final chunk carries no `usage_metadata`",
+          "Streaming bypasses LangSmith tracing",
+          "`usage_metadata` is only available on `ToolMessage`"
+        ],
+        "answer": 1,
+        "explain": "Usage arrives in one trailing chunk and, for OpenAI-style APIs, only when the request asks for it. Turn on `stream_usage=True` (or the provider's equivalent) and accumulate chunks with `+=` so the final `AIMessageChunk` has the totals. Tracing still works for streams; tokens are simply absent from the message."
+      }
+    },
+    {
+      "id": "2026-12-02-11",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "trajectory-evals",
+      "title": "A trajectory evaluator is a list comparison: the tool names the agent *actually* called, in order.",
+      "body": "Pull the `ToolMessage`s out of the output messages and compare their names to an expected subsequence. Strict equality is brittle; 'expected tools appear in this order, extras allowed' is the usual contract.",
+      "why": "A correctness score of 0.9 can hide an agent that reaches the answer by calling `search` nine times. Trajectory checks are how you grade *efficiency* and *policy compliance*, not just the final text.",
+      "code": {
+        "lang": "python",
+        "src": "def tool_order(outputs: dict, reference_outputs: dict) -> dict:\n    called = [m.name for m in outputs[\"messages\"] if m.type == \"tool\"]\n    expected = reference_outputs[\"tools\"]          # e.g. [\"search\", \"fetch\"]\n    it = iter(called)\n    ok = all(any(t == c for c in it) for t in expected)  # subsequence check\n    return {\"key\": \"tool_order\", \"score\": float(ok),\n            \"comment\": f\"called={called}\"}"
+      }
+    },
+    {
+      "id": "2026-12-02-12",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "summarization-middleware",
+      "title": "A summary must never orphan a `ToolMessage` — the middleware cuts at *safe* boundaries.",
+      "body": "Providers reject a `ToolMessage` whose matching `AIMessage` (with the `tool_call`) is missing. So `SummarizationMiddleware` does not cut at 'the oldest N messages'; it finds a boundary where no tool call/result pair is split, summarises everything before it, and keeps the recent tail intact.",
+      "why": "If you write your own trimming, this is the bug you will ship first: a 400 from the provider about an unmatched `tool_call_id`. Trim in pairs, or let the middleware do it."
+    },
+    {
+      "id": "2026-12-02-13",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "mcp-distributed-tracing",
+      "title": "The trace id travels inside the MCP request — the same trick as `traceparent` in HTTP.",
+      "body": "`wrap_mcp_client` puts the current LangSmith run's trace context into the request metadata; `wrap_mcp_server` reads it and opens its tool runs as *children* of that remote parent. Neither side needs the other's SDK state — only the ids in the message. That is exactly how W3C `traceparent` headers link microservices.",
+      "why": "Interview bridge: 'distributed tracing for agents' is the microservices answer with a different carrier. If you can explain traceparent, you can explain this."
+    },
+    {
+      "id": "2026-12-02-14",
+      "bucket": "next",
+      "type": "code",
+      "topic": "experiments-compare-cli",
+      "title": "The tightest eval loop is three CLI lines: capture a bad run, re-run, compare.",
+      "body": "`examples create --from-run` turns a production failure into a dataset row; `--skip-duplicates` keeps the dataset from filling with the same input. After the fix, `experiments compare` shows the examples where the candidate did worse than the baseline.",
+      "why": "A dataset that only grows from real failures is the regression suite you never have to invent. The compare step is what stops a fix from quietly breaking something else.",
+      "code": {
+        "lang": "bash",
+        "src": "# 1. a bad run from prod becomes a regression example\nlangsmith examples create --from-run $RUN_ID --dataset agent-regressions --skip-duplicates\n\n# 2. run the suite against the fix (your evaluate() script)\npython evals/run.py --experiment fix-citations-v2\n\n# 3. where did the fix lose? --limit caps the worst examples shown\nlangsmith experiments compare baseline-v1 fix-citations-v2 --limit 10 --json | jq '.[].inputs'"
+      }
+    },
+    {
+      "id": "2026-12-02-15",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "thread-metadata-any",
+      "title": "`metadata` is AND. `metadata_any` is OR. Together they are AND-of-(all, any).",
+      "body": "Thread search filters on metadata you set when the thread was created. `metadata` requires every key/value to match; `metadata_any` matches if *any* listed pair does. Sending both narrows to threads that satisfy all of the first and at least one of the second.",
+      "quiz": {
+        "question": "You want threads for tenant `acme` that are in stage `prod` OR `canary`. Which payload?",
+        "options": [
+          "metadata: {tenant: acme, stage: prod, stage: canary}",
+          "metadata: {tenant: acme}, metadata_any: {stage: prod, stage: canary}",
+          "metadata_any: {tenant: acme, stage: prod, stage: canary}",
+          "metadata: {tenant: acme}, then filter stage in your code"
+        ],
+        "answer": 1,
+        "explain": "Option 1 cannot express two values for one key. Option 3 would also return other tenants' prod threads (any match). Option 4 works but pulls every acme thread over the wire. Option 2 is the server-side AND(tenant) ∧ OR(stage) you want — note `metadata_any` takes a list of key/value pairs so one key can appear twice."
+      }
+    },
+    {
+      "id": "2026-12-02-16",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "feedback-queued-run-id",
+      "title": "Feedback by run id is *eventually* consistent — do not read-after-write it in a test.",
+      "body": "When you post feedback with only a `run_id`, the server has to resolve which trace and project the run belongs to, so the write is queued and shows up 15–35 seconds later. An assertion that fetches the feedback right after creating it will flake. Treat feedback like a metric pipeline: write, then poll with a deadline, or assert on the *response* of the create call instead.",
+      "why": "Same pattern as any queue-backed write (analytics events, search indexing): the API accepted it ≠ it is queryable. Knowing which of your calls are async saves a week of 'flaky test' tickets."
+    },
+    {
+      "id": "2026-12-02-17",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "transcript-stream-mode",
+      "title": "Transcript mode has four verbs: `turn` opens, `item` adds, `delta` fills, `reset` rewinds.",
+      "body": "Instead of checkpoints and node updates, the transcript stream speaks the language of a chat UI. A `turn` starts a user/assistant exchange; `item`s are the messages and tool calls inside it; `delta`s stream text into an item; `reset` tells the client to drop what it has after a time-travel or rollback and rebuild from the next events.",
+      "why": "A UI that consumes `updates` has to know your graph. One that consumes `transcript` only has to know 'chat'. That decoupling is the whole point.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "turn",
+            "label": "turn"
+          },
+          {
+            "id": "item",
+            "label": "item (message / tool call)"
+          },
+          {
+            "id": "delta",
+            "label": "delta (tokens into item)"
+          },
+          {
+            "id": "reset",
+            "label": "reset → rebuild",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "turn",
+            "item"
+          ],
+          [
+            "item",
+            "delta"
+          ],
+          [
+            "delta",
+            "item"
+          ],
+          [
+            "item",
+            "reset"
+          ]
+        ],
+        "caption": "resume with ?after= or Last-Event-ID"
+      }
+    },
+    {
+      "id": "2026-12-02-18",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "tool-gateway-simulator",
+      "title": "The simulator is `terraform plan` for tool policies.",
+      "body": "Run a tool call through every gateway policy — allow-lists, argument rules, rate limits, approval requirements — and get back what *would* happen, without the tool executing. Use it in CI to assert that `delete_user` is blocked for the support agent and that `send_email` requires approval, before any prompt change reaches production.",
+      "why": "Policies are code that nobody tests. A dry-run endpoint turns 'I think the gateway blocks that' into a green check in the pipeline."
+    },
+    {
+      "id": "2026-12-02-19",
+      "bucket": "next",
+      "type": "code",
+      "topic": "functional-api",
+      "title": "`@entrypoint` + `@task`: a checkpointed workflow with no graph builder.",
+      "body": "The functional API gives you persistence, retries and `interrupt()` on plain Python control flow. Each `@task` call returns a future; its result is checkpointed, so on resume completed tasks are *not* re-run. Same checkpointer, same `thread_id` config as a graph.",
+      "why": "Pick this when the control flow is a `for` loop or an `if`, not a state machine. It is the quickest honest answer to 'do I really need a graph here?'",
+      "code": {
+        "lang": "python",
+        "src": "from langgraph.func import entrypoint, task\nfrom langgraph.checkpoint.memory import InMemorySaver\n\n@task\ndef summarise(doc: str) -> str:\n    return llm.invoke(f\"Summarise:\\n{doc}\").content\n@entrypoint(checkpointer=InMemorySaver())\ndef workflow(docs: list[str]) -> list[str]:\n    futures = [summarise(d) for d in docs]      # run in parallel\n    return [f.result() for f in futures]\n\nworkflow.invoke(docs, config={\"configurable\": {\"thread_id\": \"t1\"}})"
+      }
+    },
+    {
+      "id": "2026-12-02-20",
+      "bucket": "next",
+      "type": "code",
+      "topic": "command-object",
+      "title": "`Command(update=..., goto=...)` lets one node *both* write state and choose the next node.",
+      "body": "Without it you need a node plus a conditional edge. With it the node returns a `Command`; the `Literal` in the return annotation tells LangGraph which targets exist, so the graph compiles and draws correctly. Inside a tool, `graph=Command.PARENT` routes in the parent graph — that is how handoffs work.",
+      "why": "Interviewers like the question 'when would you NOT use a conditional edge?'. Answer: when the routing decision and the state write come from the same computation — splitting them means computing it twice.",
+      "code": {
+        "lang": "python",
+        "src": "from typing import Literal\nfrom langgraph.types import Command\n\ndef triage(state) -> Command[Literal[\"billing\", \"tech\", \"__end__\"]]:\n    label = classify(state[\"messages\"][-1].content)\n    if label == \"spam\":\n        return Command(update={\"closed\": True}, goto=\"__end__\")\n    return Command(update={\"label\": label}, goto=label)\n\nbuilder.add_node(\"triage\", triage)   # no add_conditional_edges needed"
+      }
+    },
+    {
+      "id": "2026-12-02-21",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "tool-search",
+      "title": "Past ~20 tools, stop sending all the schemas — let the agent *search* for tools.",
+      "body": "Every tool description costs tokens on every call and dilutes selection accuracy. Tool search replaces the flat list with one meta-tool: the agent describes what it needs, a retriever (embeddings over tool descriptions) returns the top few, and only those schemas are bound for the next step. It is RAG over your toolbox.",
+      "why": "Harrison Chase lists tool search among the context-engineering techniques that are now table stakes. If you have built a retriever, you have already built this — the documents are just tool descriptions.",
+      "source": "https://www.langchain.com/blog/context-engineering-challenges-late-2026"
+    },
+    {
+      "id": "2026-12-02-22",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "context-offloading",
+      "title": "Offload the tool result; keep only a *pointer* in context.",
+      "body": "A 300KB API response does not belong in the prompt. Write it to the agent's filesystem (or a Store key), and return a short stub: where it is, its size, and a 3-line preview. The model reads the full thing only when a later step needs it — via `read_file` with an offset, or a `grep`.",
+      "why": "This is the single biggest lever on cost in long-running agents, and it is why deep agents ship a filesystem tool set by default.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "tool",
+            "label": "tool call"
+          },
+          {
+            "id": "big",
+            "label": "300KB result"
+          },
+          {
+            "id": "fs",
+            "label": "file / Store"
+          },
+          {
+            "id": "stub",
+            "label": "stub: path + preview"
+          },
+          {
+            "id": "ctx",
+            "label": "model context (small)",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "tool",
+            "big"
+          ],
+          [
+            "big",
+            "fs"
+          ],
+          [
+            "fs",
+            "stub"
+          ],
+          [
+            "stub",
+            "ctx"
+          ]
+        ],
+        "caption": "read back on demand, never by default"
+      },
+      "source": "https://www.langchain.com/blog/context-engineering-challenges-late-2026"
+    },
+    {
+      "id": "2026-12-02-23",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "node-caching",
+      "title": "`cache_policy=CachePolicy(ttl=...)` memoises a node by its *input* — same input, no second LLM call.",
+      "body": "Attach a `CachePolicy` to a node and compile the graph with a cache backend (`InMemoryCache`, or a persistent one). The key is a hash of the node's input state (customise with `key_func`); hits skip the node entirely and are marked in the stream. It is deterministic memoisation at the graph layer, independent of provider-side prompt caching.",
+      "why": "Eval re-runs and retried workflows re-execute identical expensive nodes constantly. Caching the *embedding* or *classification* node pays for itself on day one; caching the final generation node usually does not."
+    },
+    {
+      "id": "2026-12-02-24",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "async-subagents",
+      "title": "Background work must *notify*, never *interrupt*, the main agent's turn.",
+      "body": "When a sub-agent runs for minutes, the main agent has three states to design for: still running, finished and idle, or paused for approval. The result of the background task should land as an event (a message, a Store write, a resumed run) that the main loop sees at its next step — not as a mid-step injection.",
+      "quiz": {
+        "question": "A research sub-agent finishes 4 minutes after the main agent already replied to the user and went idle. Best delivery of its result?",
+        "options": [
+          "Append it to the thread's messages and start a new run on that thread so the agent can act on it",
+          "Discard it — the turn is over",
+          "Patch the main agent's last AIMessage with the new findings",
+          "Keep the main agent's run open for 4 minutes so it can wait"
+        ],
+        "answer": 0,
+        "explain": "An idle thread plus a new input is exactly what Agent Server runs are for: the result becomes the next event, checkpointed and traceable. Patching old messages rewrites history; holding a run open burns a worker and blocks the user; discarding wastes the work. LangChain names this 'async work' as an open context-engineering challenge — the delivery mechanism is the part you can get right today."
+      },
+      "source": "https://www.langchain.com/blog/context-engineering-challenges-late-2026"
+    },
+    {
+      "id": "2026-12-02-25",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "gateway-wrap",
+      "title": "`langsmith gateway wrap`: route Claude Code or Codex through your LLM Gateway, no config edits.",
+      "body": "New in the CLI: wrap any command so its model calls go through the LangSmith Gateway — one place for keys, spend limits, cooldowns and traces, even for tools you did not write. `gateway models` lists what the gateway will serve, filterable by provider.",
+      "why": "Shadow AI usage is the governance problem of 2026. Wrapping the developer tools your team already uses puts them under the same spend and audit lens as your production agents.",
+      "code": {
+        "lang": "bash",
+        "src": "# what can the gateway serve?\nlangsmith gateway models --provider anthropic --json | jq '.[].name'\n\n# run a coding agent with its traffic routed through the gateway\nlangsmith gateway wrap -- claude\n\n# same for any CLI that reads provider env vars\nlangsmith gateway wrap -- codex"
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-02-26",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "otel-run-status",
+      "title": "Set `langsmith.metadata.ls_run_status` on an OTel span and LangSmith shows `cancelled`, not `error`.",
+      "body": "Runs stopped on purpose — a user hit stop, a stream closed early, an abort signal fired — used to count as errors. The Python and JS SDKs now report them as `cancelled` or `interrupted` automatically; if you trace via OpenTelemetry, you set the attribute yourself. Timeouts and unmarked cancellations still show as errors.",
+      "why": "Your error-rate alert should not page you because users closed a tab. Three statuses — success, error, cancelled — make the error lane mean 'something broke'.",
+      "code": {
+        "lang": "python",
+        "src": "from opentelemetry import trace\n\ntracer = trace.get_tracer(\"agent\")\nwith tracer.start_as_current_span(\"generate\") as span:\n    try:\n        for chunk in stream():\n            emit(chunk)\n    except ClientDisconnected:\n        span.set_attribute(\"langsmith.metadata.ls_run_status\", \"cancelled\")\n        raise"
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-02-27",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "cli-if-not-exists",
+      "title": "`--if-not-exists` makes `create` idempotent — the CI script you can run twice.",
+      "body": "`langsmith datasets create`, `prompt create` and `agents create` now return the existing resource instead of a 409 when the name is taken. Pair it with `--json` (now accepted by every command) and your pipeline gets the id either way, with no 'check then create' race.",
+      "why": "Idempotent provisioning is the difference between a bootstrap script and a bootstrap *ritual*. It is the same reason Terraform and `kubectl apply` exist — and a good interview answer to 'how do you make a setup step safe to retry?'",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-02-28",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "thread-level-feedback",
+      "title": "Feedback can now target a *thread* — no run id, no trace id, just the conversation.",
+      "body": "Post feedback with a thread id and project and it attaches at the conversation level. That is the right unit for signals that are about the whole exchange: 'the user got their refund', 'the ticket was reopened', 'CSAT 4/5'. Per-run feedback stays for 'this answer was wrong'.",
+      "quiz": {
+        "question": "Which signal belongs as thread-level feedback rather than run-level?",
+        "options": [
+          "A judge scored turn 3's answer as unfaithful to its retrieved context",
+          "The support ticket this conversation handled was reopened two days later",
+          "A tool call in step 7 returned a 500",
+          "The user thumbed-down the second reply"
+        ],
+        "answer": 1,
+        "explain": "Reopening a ticket is an *outcome* of the whole conversation, not a property of any single run — it is what you later join against traces to ask 'which agent behaviours lead to reopened tickets?'. The other three are each about a specific run or step and should stay attached there."
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-02-29",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "cron-stream-modes",
+      "title": "Crons can now stream `tools` and `lifecycle` events — check `flags.cron_stream_lifecycle` in `/info`.",
+      "body": "A cron is a scheduled run, so it can be observed like one: `tools` emits each tool call and result as it happens, `lifecycle` emits run start/finish. The capability flag in `GET /info` tells a client whether the deployed server supports it before it subscribes.",
+      "why": "Nightly jobs are where silent failures live. Streaming their lifecycle lets you alert on 'cron started but never finished' instead of discovering it on Monday.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "cron",
+            "label": "cron fires"
+          },
+          {
+            "id": "run",
+            "label": "run on thread"
+          },
+          {
+            "id": "tools",
+            "label": "stream: tools"
+          },
+          {
+            "id": "life",
+            "label": "stream: lifecycle"
+          },
+          {
+            "id": "ui",
+            "label": "ops dashboard",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "cron",
+            "run"
+          ],
+          [
+            "run",
+            "tools"
+          ],
+          [
+            "run",
+            "life"
+          ],
+          [
+            "tools",
+            "ui"
+          ],
+          [
+            "life",
+            "ui"
+          ]
+        ],
+        "caption": "GET /info → flags.cron_stream_lifecycle"
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-02-30",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "thread-text-search",
+      "title": "`POST /threads/search/text`: full-text search over conversations — behind `FF_LANGSMITH_THREAD_SEARCH=true`.",
+      "body": "Metadata filters find threads by *how you labelled them*; text search finds them by *what was said*. Agent Server now exposes a text endpoint for threads, gated by a feature flag on self-hosted deployments, so support can jump from a user's quote to the exact conversation.",
+      "why": "The first question in every incident is 'show me a thread where this happened'. Text search over threads is the fastest route from a screenshot to a trace.",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    }
+  ]
+}

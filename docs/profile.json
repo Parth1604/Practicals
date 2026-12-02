@@ -1,6 +1,6 @@
 {
   "learner": "Parth",
-  "updated": "2026-12-01",
+  "updated": "2026-12-02",
   "goal": "AI engineer: LangChain, LangGraph, RAG, agentic systems, MLflow, observability and evals",
   "known": [
     "langchain-vs-langgraph",
@@ -103,19 +103,31 @@
     "thread-history-select",
     "thread-state-compression",
     "evaluator-rules-cli",
-    "agent-server-dispatch-mode"
-  ],
-  "struggled_with": [
-    "langchain-vs-langgraph (initially felt too abstract — needs concrete analogies)",
-    "connecting chains, agents, multi-agent into one mental model"
-  ],
-  "next": [
+    "agent-server-dispatch-mode",
     "mcp-distributed-tracing",
     "experiments-compare-cli",
     "thread-metadata-any",
     "feedback-queued-run-id",
     "transcript-stream-mode",
     "tool-gateway-simulator"
+  ],
+  "struggled_with": [
+    "langchain-vs-langgraph (initially felt too abstract — needs concrete analogies)",
+    "connecting chains, agents, multi-agent into one mental model"
+  ],
+  "next": [
+    "functional-api",
+    "command-object",
+    "tool-search",
+    "context-offloading",
+    "node-caching",
+    "async-subagents",
+    "gateway-wrap",
+    "otel-run-status",
+    "cli-if-not-exists",
+    "thread-level-feedback",
+    "cron-stream-modes",
+    "thread-text-search"
   ],
   "stack": [
     "LangChain",
