@@ -1,0 +1,613 @@
+{
+  "date": "2026-12-05",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-12-05-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "Unit-test a chain with one input. Unit-test a graph one *node* at a time, with a hand-written state.",
+      "body": "A chain is a function: `chain.invoke(x)` and assert on the output. A graph node is also a function, but its input is the *state dict* and its output is a *patch* — so you test `node({'messages': [...], 'docs': [...]})` directly, with no checkpointer and no other nodes. Only the routing (conditional edges) needs the compiled graph.",
+      "why": "Interview line: 'LangGraph made my agents more testable, not less — every node is a pure function of state.' If you find yourself needing the whole graph to test one decision, that node is doing too much."
+    },
+    {
+      "id": "2026-12-05-02",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "agent-ladder",
+      "title": "Each rung multiplies LLM calls — estimate the bill before you climb.",
+      "body": "Calls per agent ≈ tool-call iterations + 1 (the final answer). A supervisor pays one call per routing decision *and* one more each time a specialist returns. Multiply, do not add.",
+      "quiz": {
+        "question": "As a chain the task is 1 LLM call. As a single ReAct agent it averages 4 tool calls. As a supervisor + specialists it does 2 handoffs, each specialist averaging 3 tool calls. Roughly how many LLM calls per request on the multi-agent rung?",
+        "options": [
+          "~4",
+          "~6",
+          "~12",
+          "~40"
+        ],
+        "answer": 2,
+        "explain": "Supervisor: 1 initial route + 1 call after each of the 2 returns = 3. Each specialist: 3 tool iterations + 1 final = 4, times 2 = 8. Total ≈ 11–12 — about 3× the single agent and 12× the chain, for the same user question. This is why `token-cost-tracking` per *node* matters: the supervisor's three calls are the cheap ones to shrink first."
+      }
+    },
+    {
+      "id": "2026-12-05-03",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "tools-docstring",
+      "title": "`parse_docstring=True`: a Google-style docstring becomes the per-argument schema — no `args_schema` class needed.",
+      "body": "`@tool` reads only the first paragraph as the tool description by default. With `parse_docstring=True` it also parses the `Args:` section and attaches each line as that parameter's description — the same thing you would get from a Pydantic `args_schema`, with one source of truth for humans and the model.",
+      "why": "Argument descriptions are where most tool-selection bugs live ('is `date` ISO or dd/mm?'). Keep them next to the code so they cannot drift.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_core.tools import tool\n\n@tool(parse_docstring=True)\ndef get_orders(customer_id: str, since: str) -> list[str]:\n    \"\"\"List a customer's orders.\n\n    Args:\n        customer_id: The CRM id, e.g. 'C-10422' (not the email).\n        since: ISO date (YYYY-MM-DD); orders on or after this day.\n    \"\"\"\n    ...\nprint(get_orders.args_schema.model_json_schema()[\"properties\"][\"since\"][\"description\"])"
+      }
+    },
+    {
+      "id": "2026-12-05-04",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "rag-chunking",
+      "title": "Retrieve small, read big: the chunk that *matches* is rarely the chunk that *answers*.",
+      "body": "A 200-token chunk embeds precisely, so it is found; a 1,500-token section has the surrounding definitions the model needs to answer. Small-to-big (parent-document) retrieval indexes the small children and returns their parent.",
+      "quiz": {
+        "question": "Retrieval finds the right sentence every time, but the LLM's answers are wrong because the sentence refers to 'the above limits' defined two paragraphs earlier. Which change fixes the *cause*?",
+        "options": [
+          "Raise `k` from 4 to 12",
+          "Index small child chunks, return the parent section (small-to-big)",
+          "Increase chunk overlap to 50%",
+          "Add a reranker"
+        ],
+        "answer": 1,
+        "explain": "The retriever is not the problem — it hits. The *unit returned* is too small to answer from. Raising `k` adds unrelated sections; more overlap only helps when the context is adjacent; a reranker reorders what is already wrong-sized. Small-to-big separates the unit you *match* on from the unit you *read*."
+      }
+    },
+    {
+      "id": "2026-12-05-05",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "checkpointing",
+      "title": "`get_state()` returns five things — `values`, `next`, `tasks`, `metadata`, `config` — and each answers a different question.",
+      "body": "`values` is the state after the last completed super-step. `next` is the node(s) that would run on resume. `tasks` carries pending interrupts and errors. `metadata` tells you the step number and *who wrote* (`source: input | loop | update`). `config` holds the exact `checkpoint_id` you can time-travel to.",
+      "why": "Debugging a stuck thread is reading these in order: what is the state, what runs next, is something waiting for a human, which step are we on.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "t",
+            "label": "thread_id → StateSnapshot"
+          },
+          {
+            "id": "v",
+            "label": "values: state so far"
+          },
+          {
+            "id": "n",
+            "label": "next: node(s) to run"
+          },
+          {
+            "id": "k",
+            "label": "tasks: interrupts / errors"
+          },
+          {
+            "id": "m",
+            "label": "metadata: step, source"
+          },
+          {
+            "id": "c",
+            "label": "config: checkpoint_id",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "t",
+            "v"
+          ],
+          [
+            "t",
+            "n"
+          ],
+          [
+            "t",
+            "k"
+          ],
+          [
+            "t",
+            "m"
+          ],
+          [
+            "t",
+            "c"
+          ]
+        ],
+        "caption": "one snapshot, five questions"
+      }
+    },
+    {
+      "id": "2026-12-05-06",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "observability-lanes",
+      "title": "Three lanes, three clocks: pytest answers in seconds, the CI dataset in minutes, online rules in hours.",
+      "body": "The same evaluator function runs in all three — what changes is the *data* and the *latency to a verdict*. Seconds: a handful of hand-picked cases on your laptop. Minutes: the full regression dataset on every PR. Hours: a sampled fraction of production traces, scored by a rule and alerted on.",
+      "why": "When someone asks 'how would you know the agent regressed?', answer with the clock: which lane would catch it and how long after the change.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "p",
+            "label": "pytest: seconds, 10 cases"
+          },
+          {
+            "id": "c",
+            "label": "CI evaluate(): minutes, full dataset"
+          },
+          {
+            "id": "o",
+            "label": "online rule: hours, sampled prod"
+          },
+          {
+            "id": "a",
+            "label": "alert / dashboard",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "p",
+            "c"
+          ],
+          [
+            "c",
+            "o"
+          ],
+          [
+            "o",
+            "a"
+          ]
+        ],
+        "caption": "same evaluator, widening data, slower verdict"
+      }
+    },
+    {
+      "id": "2026-12-05-07",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "mlflow-tracing",
+      "title": "Tag the trace *while it runs* — `update_current_trace()` — so `search_traces()` can find it later by tenant or session.",
+      "body": "A trace with no tags is only findable by time. Inside any traced function, `mlflow.update_current_trace(tags=..., metadata=...)` stamps the active trace; then `mlflow.search_traces(filter_string=\"tags.tenant = 'acme'\")` returns a DataFrame you can hand straight to `mlflow.genai.evaluate()` or a cost report.",
+      "why": "This is the MLflow twin of LangSmith `metadata` filters. Tenant, session, prompt version and model name are the four tags worth stamping on every trace.",
+      "code": {
+        "lang": "python",
+        "src": "import mlflow\n\n@mlflow.trace\ndef answer(q: str, tenant: str, session: str) -> str:\n    mlflow.update_current_trace(\n        tags={\"tenant\": tenant, \"session\": session, \"prompt_v\": \"support:7\"},\n    )\n    return llm.invoke(q).content\n\nanswer(\"refund?\", \"acme\", \"s-91\")\ndf = mlflow.search_traces(filter_string=\"tags.tenant = 'acme'\", max_results=100)\nprint(df[[\"trace_id\", \"execution_time_ms\"]].head())"
+      }
+    },
+    {
+      "id": "2026-12-05-08",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "rag-eval",
+      "title": "Faithful but useless: an answer can be fully grounded in the chunks and still not answer the question.",
+      "body": "Faithfulness checks claims against the *retrieved context*. Answer relevancy checks the answer against the *question*. They fail independently — the classic RAG dodge is a model that summarises the retrieved passage instead of answering.",
+      "quiz": {
+        "question": "A user asks 'Can I cancel after 14 days?'. The retriever returns the cancellation policy. The answer accurately summarises the whole policy page but never says yes or no. Which DeepEval metric drops?",
+        "options": [
+          "Faithfulness",
+          "Contextual recall",
+          "Answer relevancy",
+          "Contextual precision"
+        ],
+        "answer": 2,
+        "explain": "Every claim in the answer is supported by the context (faithfulness is high), the right chunk was retrieved and ranked (recall and precision are fine). What failed is *addressing the question* — answer relevancy. Score all four or this failure hides behind a green faithfulness number."
+      }
+    },
+    {
+      "id": "2026-12-05-09",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "guardrails",
+      "title": "An output guardrail is `@after_model` middleware: inspect the final `AIMessage`, replace it *by id*.",
+      "body": "`after_model` runs once the model has answered and before the agent returns or calls tools. Return a message with the *same id* as the model's and `add_messages` upserts it in place — the user sees the safe version, the trace keeps the original turn boundary.",
+      "why": "Cheaper than a separate 'checker' node and it works for any `create_agent`. Pair it with the `hash`/`redact` strategies of `PIIMiddleware` for inputs.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.agents import create_agent\nfrom langchain.agents.middleware import after_model, AgentState\nfrom langchain_core.messages import AIMessage\n\n@after_model\ndef no_prices(state: AgentState, runtime) -> dict | None:\n    last = state[\"messages\"][-1]\n    if \"£\" in str(last.content):\n        safe = \"I can't quote prices here — a human will follow up.\"\n        return {\"messages\": [AIMessage(safe, id=last.id)]}   # same id → replace\n    return None\nagent = create_agent(model, tools=tools, middleware=[no_prices])"
+      }
+    },
+    {
+      "id": "2026-12-05-10",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "deep-agents-pattern",
+      "title": "A sub-agent is context *quarantine*: the parent sees one paragraph, never the forty tool calls that produced it.",
+      "body": "The parent's prompt would otherwise fill with search results, failed attempts and raw JSON. Delegating to a sub-agent moves all of that into a *separate* context window and returns only the summary. The parent's context grows by one `ToolMessage` per delegation, however long the sub-task ran.",
+      "why": "This is the honest reason multi-agent beats one big agent for research-style tasks — not 'specialisation', but keeping the planner's context small enough to still plan."
+    },
+    {
+      "id": "2026-12-05-11",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "command-object",
+      "title": "`Command(goto=[Send(...), ...])` fans out from *inside* a node — no conditional edge needed.",
+      "body": "`goto` accepts a list of `Send` objects as well as node names. So a planner node can write its plan to state *and* dispatch one worker per item in the same return value. The reducer on the worker's output key still does the joining.",
+      "why": "Fewer graph-wiring lines, and the fan-out decision lives next to the code that made the plan. Keep conditional edges for routing you want *visible* in the graph picture.",
+      "code": {
+        "lang": "python",
+        "src": "from langgraph.types import Command, Send\n\ndef plan(state):\n    items = split(state[\"doc\"])\n    return Command(\n        update={\"n_items\": len(items)},\n        goto=[Send(\"work\", {\"item\": it}) for it in items],\n    )\n\ng = (StateGraph(S).add_node(\"plan\", plan).add_node(\"work\", work)\n     .add_edge(START, \"plan\").add_edge(\"work\", \"join\").add_node(\"join\", join))"
+      }
+    },
+    {
+      "id": "2026-12-05-12",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "model-refusal-error",
+      "title": "A refusal is a *content block* first: check `msg.content_blocks` for `type == 'refusal'` before you parse.",
+      "body": "Since langchain 1.5, OpenAI and Anthropic refusals arrive as a standard `refusal` block in the message, not as provider-specific JSON. A structured-output chain turns that into an error at parse time; a plain `invoke` just gives you the block. Either way, the model did not *fail* — it declined, and your code should say so to the user rather than retry.",
+      "why": "Retrying a refusal burns tokens and often produces a worse answer. Branch on the block, log it as feedback, and move on."
+    },
+    {
+      "id": "2026-12-05-13",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "langsmith-pytest",
+      "title": "A failing `assert` is still an *example*: the test is logged with `pass = 0`, the trace attached.",
+      "body": "`@pytest.mark.langsmith` wraps the test as a run: inputs and outputs become a dataset example, the body is traced, and the pass/fail of the assertion is written as feedback. Failures are the point — they are the rows you will re-run after the fix.",
+      "quiz": {
+        "question": "A test marked `@pytest.mark.langsmith` fails its assertion. What appears in LangSmith?",
+        "options": [
+          "Nothing — failed tests are not logged",
+          "An example with `pass=0` feedback, plus the traced run",
+          "Only the trace, no feedback",
+          "A new dataset per failure"
+        ],
+        "answer": 1,
+        "explain": "The marker logs *every* run, pass or fail — the assertion result becomes a `pass` feedback score, so the experiment view shows exactly which cases regressed. One dataset per test suite, one experiment per run; failures are rows, not new datasets."
+      }
+    },
+    {
+      "id": "2026-12-05-14",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "store-ttl",
+      "title": "A TTL is a *sweeper*, not a timer: expired memories vanish on the next sweep, not at the exact minute.",
+      "body": "`ttl_config={'default_ttl': 60*24*30, 'refresh_on_read': True, 'sweep_interval_minutes': 60}` sets the policy on the Store. Items past their TTL are ignored by reads immediately but physically removed by a background sweeper — `store.start_ttl_sweeper()` in-process, or the Agent Server's own sweeper on Platform.",
+      "why": "Two consequences: storage does not shrink the instant a TTL passes, and in tests you must trigger the sweep (or assert on reads, not row counts)."
+    },
+    {
+      "id": "2026-12-05-15",
+      "bucket": "next",
+      "type": "code",
+      "topic": "mlflow-builtin-scorers",
+      "title": "`Correctness` and `ExpectationsGuidelines` read the row's `expectations` — no expectations column, no score.",
+      "body": "Built-in scorers split in two: reference-free (`RelevanceToQuery`, `Safety`, `Guidelines`) and reference-based (`Correctness`, `ExpectationsGuidelines`). The reference-based ones look for `expectations` in each evaluation row — `expected_response`, or per-row `guidelines`.",
+      "why": "Same split as DeepEval's reference-based vs reference-free metrics. Decide which half you can afford to label before you pick the scorer.",
+      "code": {
+        "lang": "python",
+        "src": "import mlflow\nfrom mlflow.genai.scorers import Correctness, RelevanceToQuery, Safety\n\ndata = [\n    {\"inputs\": {\"q\": \"Refund window?\"},\n     \"expectations\": {\"expected_response\": \"14 days from delivery\"}},\n]\nmlflow.genai.evaluate(\n    data=data,\n    predict_fn=lambda q: agent(q),\n    scorers=[Correctness(), RelevanceToQuery(), Safety()],\n)"
+      }
+    },
+    {
+      "id": "2026-12-05-16",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "deepeval-geval-steps",
+      "title": "`rubric=` anchors the score, `strict_mode=True` makes it binary — and since 4.3.4 the cache key *includes* the rubric.",
+      "body": "`evaluation_steps` tell the judge how to look; a `rubric` (score ranges with descriptions) tells it what a 3 vs an 8 means, which is what kills run-to-run drift. `strict_mode` collapses to 0/1 for gate-style checks. DeepEval used to reuse cached results when only the rubric changed — fixed in v4.3.4, so rubric edits now re-evaluate.",
+      "why": "If a G-Eval score did not move after you edited the rubric last month, that was the cache, not the model."
+    },
+    {
+      "id": "2026-12-05-17",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "store-semantic-index",
+      "title": "Two paths through the Store: `put` embeds the indexed `fields`; `search(query=)` embeds the query; `search(filter=)` never touches the embedder.",
+      "body": "The index is a side table: the JSON value is always stored whole, and only the configured `fields` are embedded into vectors. A query search is a vector lookup over that side table; a filter-only search is a plain JSON match and costs no embedding call.",
+      "why": "Design the memory record so the *searchable* text is in one or two fields — embedding the whole blob buries the signal.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "p",
+            "label": "put(ns, key, value)"
+          },
+          {
+            "id": "e",
+            "label": "embed(index.fields)"
+          },
+          {
+            "id": "v",
+            "label": "vectors + JSON"
+          },
+          {
+            "id": "q",
+            "label": "search(query=…)"
+          },
+          {
+            "id": "f",
+            "label": "search(filter=…)",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "p",
+            "e"
+          ],
+          [
+            "e",
+            "v"
+          ],
+          [
+            "q",
+            "e"
+          ],
+          [
+            "e",
+            "v"
+          ],
+          [
+            "f",
+            "v"
+          ]
+        ],
+        "caption": "filter skips the embedder; query goes through it"
+      }
+    },
+    {
+      "id": "2026-12-05-18",
+      "bucket": "next",
+      "type": "code",
+      "topic": "dynamic-prompt-middleware",
+      "title": "`@dynamic_prompt` reads `request.runtime.context` — the tenant's rules go into the system prompt without an f-string in any node.",
+      "body": "The decorated function receives the `ModelRequest` and returns the system prompt string for *that* call. Because it sees `runtime.context` and the current `state`, it can personalise per tenant, per user tier or per conversation length — and it runs before every model call, so it also adapts mid-run.",
+      "why": "Interview answer to 'how do you do multi-tenant prompts?': context schema in, dynamic prompt out, one agent definition.",
+      "code": {
+        "lang": "python",
+        "src": "from dataclasses import dataclass\nfrom langchain.agents import create_agent\nfrom langchain.agents.middleware import dynamic_prompt, ModelRequest\n@dataclass\nclass Ctx:\n    tenant: str; tone: str\n@dynamic_prompt\ndef prompt(request: ModelRequest) -> str:\n    c = request.runtime.context\n    return f\"You support {c.tenant}. Tone: {c.tone}. Never quote prices.\"\nagent = create_agent(model, tools=tools, middleware=[prompt], context_schema=Ctx)\nagent.invoke({\"messages\": [(\"user\", \"hi\")]}, context=Ctx(\"acme\", \"formal\"))"
+      }
+    },
+    {
+      "id": "2026-12-05-19",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "message-ids-default",
+      "title": "Ids by default change one habit: `model_copy()` keeps the id (an *edit*), a fresh constructor makes a new id (an *append*).",
+      "body": "With every message born with a UUID, `add_messages` treats `msg.model_copy(update={'content': ...})` as a replacement of the original — handy for redaction or fixing a tool result in place. Building a new `AIMessage(...)` gives a new id and appends. Choose on purpose; the old 'all ids are None so everything appends' behaviour is gone.",
+      "why": "Audit your `update_state()` calls: anything that re-sent a copied message to *add* it now silently overwrites instead."
+    },
+    {
+      "id": "2026-12-05-20",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "tools-stream-mode",
+      "title": "`tools` streams the *boundary* of a tool call; `custom` streams what happens *inside* it. Use both, for different UI lines.",
+      "body": "With `stream_mode='tools'` you get an event when a tool call starts and when its result lands — enough for 'Searching docs…' and 'Done (3 results)'. Progress *within* a long tool (page 2 of 9) still needs `get_stream_writer()` and `custom`. Ask for both modes in one `stream()` call and switch on the mode name.",
+      "why": "Before 1.2.25 you faked the boundary events with `custom` writes in every tool. Delete those."
+    },
+    {
+      "id": "2026-12-05-21",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "pause-turn-middleware",
+      "title": "`pause_turn` looks exactly like 'done' to the ReAct loop — an `AIMessage` with no tool calls.",
+      "body": "Anthropic's server-side web search can pause a turn and expect the client to send the partial response back. `create_agent` exits the loop on the first `AIMessage` without `tool_calls`, so a paused turn was mistaken for a finished one. `AnthropicPauseTurnMiddleware` re-sends until the turn completes.",
+      "quiz": {
+        "question": "An agent using Claude's built-in `web_search` returns a half-answer; the raw response has `stop_reason='pause_turn'` and no client tool calls. No middleware installed. Why did `create_agent` stop?",
+        "options": [
+          "The `ToolNode` raised on an unknown tool",
+          "The loop exits on any `AIMessage` without `tool_calls` — it cannot tell a pause from a finish",
+          "`max_continuations` was reached",
+          "The model refused the request"
+        ],
+        "answer": 1,
+        "explain": "Server-side tools never produce client `tool_calls`, so the standard exit condition fires. The middleware's job is to look at `stop_reason` instead and keep the turn going — `max_continuations` only matters once it is installed. Same lesson as `finish-reason-standard`: the exit condition must read the *reason*, not just the shape."
+      }
+    },
+    {
+      "id": "2026-12-05-22",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "engine-goals",
+      "title": "A goal needs a metric that lives on *traces*. If your outcome lives in a CRM, your first PR is attaching it as feedback.",
+      "body": "Engine can only compare good vs bad runs if 'good' is a feedback score on the trace. LangChain's own example was exactly this: a PR that posts publication data back as trace feedback before Engine could work on the content agent's goal. 'Resolve on first try' means a `resolved_first_contact` score per thread, written by your ticketing webhook.",
+      "why": "The unglamorous half of goal-oriented improvement is plumbing outcomes into traces — `thread-level-feedback` is the API for it."
+    },
+    {
+      "id": "2026-12-05-23",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "dpo-from-traces",
+      "title": "The DPO pipeline from the LangChain post, in six boxes: traces → questions → N attempts → graded pairs → DPO → eval and ship.",
+      "body": "Production traces become benchmark questions. Each question gets 8 attempts from the base model, each graded by a verifier (1 / 0 / −0.5). The best and worst *answers* per question form a preferred/rejected pair; DPO trains on those pairs only, which is why tool-use habits did not drift the way SFT's did.",
+      "why": "Interview-ready summary: 'DPO on answer pairs optimises *what* was said, not *how long it took to find it*.'",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "t",
+            "label": "prod traces"
+          },
+          {
+            "id": "q",
+            "label": "128 benchmark questions"
+          },
+          {
+            "id": "a",
+            "label": "8 attempts each"
+          },
+          {
+            "id": "g",
+            "label": "verifier: 1 / 0 / −0.5 → pairs"
+          },
+          {
+            "id": "d",
+            "label": "answer-only DPO"
+          },
+          {
+            "id": "s",
+            "label": "eval, calibrate, ship",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "t",
+            "q"
+          ],
+          [
+            "q",
+            "a"
+          ],
+          [
+            "a",
+            "g"
+          ],
+          [
+            "g",
+            "d"
+          ],
+          [
+            "d",
+            "s"
+          ]
+        ],
+        "caption": "the pair is (best answer, worst answer) per question"
+      }
+    },
+    {
+      "id": "2026-12-05-24",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "verifier-calibration",
+      "title": "If a 7B model out-scores a frontier model on your benchmark, suspect the *judge* before the model.",
+      "body": "The monotonicity check: known-stronger models must rank higher. The repeatability check: grading the same answer twice must agree. A judge that fails either produces deltas you cannot read — and a +0.03 'win' is noise.",
+      "quiz": {
+        "question": "Your LLM judge scores a frontier model 0.82 and a fine-tuned 7B model 0.85 on the same 128 questions. Before trusting the 7B, what does this most likely tell you?",
+        "options": [
+          "The 7B is better on this domain — ship it",
+          "The judge fails the monotonicity check; recalibrate it before reading any deltas",
+          "The benchmark is too easy; add harder questions",
+          "128 questions is too few — collect 1,000"
+        ],
+        "answer": 1,
+        "explain": "It *could* be real, but the cheap, mandatory first step is to check the grader: run known-weak and known-strong models through it and confirm the order. Only after the judge is monotonic and repeatable do sample size or difficulty questions make sense. Most 'our small model beat GPT' results die at this step."
+      }
+    },
+    {
+      "id": "2026-12-05-25",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "openai-refusal-parser",
+      "title": "langchain-openai 1.8.6 (Dec 3): the structured-output refusal check lives in the *parser* step — not in the model call.",
+      "body": "`with_structured_output()` is a two-step chain: model, then parser. 1.8.6 keeps the refusal check in the parser step, so a refusal surfaces where a malformed JSON would — and `include_raw=True` hands it to you as `parsing_error` with the raw message beside it, instead of blowing up the model step.",
+      "why": "Practical rule: when you use structured output, always read `parsing_error` and check for a `refusal` block before you reach for a retry.",
+      "source": "https://releasebot.io/updates/langchain-ai"
+    },
+    {
+      "id": "2026-12-05-26",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "model-profile-cache-policy",
+      "title": "langchain-core 1.9.0 (Dec 3): model profiles now expose *prompt-cache policies* — ask the model what it caches before you design the prompt.",
+      "body": "`model.profile` is a `total=False` TypedDict: context limits, modality flags, `tool_calling`, `reasoning_effort_levels` — and from 1.9.0 the provider's prompt-cache policy (PR #42204, shipped in core, openai and anthropic). Guard every access with `.get()`; a missing key means 'unknown', not 'false'.",
+      "why": "Prompt caching only pays if the static prefix is long enough and ordered first. Reading the policy from the profile lets a router decide *per model* whether to pin a cache breakpoint — instead of hard-coding Anthropic rules into an OpenAI call.",
+      "source": "https://releasebot.io/updates/langchain-ai",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_anthropic import ChatAnthropic\n\nm = ChatAnthropic(model=\"claude-sonnet-5-5\")\np = m.profile                      # total=False TypedDict\nprint(p.get(\"max_input_tokens\"), p.get(\"tool_calling\"))\nprint(p.get(\"reasoning_effort_levels\"))\n# 1.9.0: prompt-cache policy keys ride along — list what *this* model exposes\nprint([k for k in p if \"cache\" in k])"
+      }
+    },
+    {
+      "id": "2026-12-05-27",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "content-blocks-standard",
+      "title": "langchain-core 1.9.0: more provider shapes normalise into `content_blocks` — iterate on `type`, never on `msg.content`.",
+      "body": "`msg.content` is whatever the provider sent (a string, or a list of provider-specific dicts). `msg.content_blocks` is the standardised view: `text`, `reasoning`, `tool_call`, `refusal`, `image`, … 1.9.0 widens the set of shapes that translate (#42205) and fixes translator lookup for hyphenated provider names (#42225).",
+      "why": "Any code that does `if isinstance(msg.content, list)` is provider-coupled. Switch to `content_blocks` and the same loop works across OpenAI, Anthropic and Gemini.",
+      "source": "https://releasebot.io/updates/langchain-ai",
+      "code": {
+        "lang": "python",
+        "src": "msg = model.invoke(\"Explain, then answer: 17*23?\")\n\nfor b in msg.content_blocks:\n    match b[\"type\"]:\n        case \"reasoning\":  print(\"thought:\", b.get(\"reasoning\")[:80])\n        case \"text\":       print(\"answer:\", b[\"text\"])\n        case \"refusal\":    print(\"declined:\", b.get(\"reasoning\"))\n        case \"tool_call\":  print(\"call:\", b[\"name\"], b[\"args\"])"
+      }
+    },
+    {
+      "id": "2026-12-05-28",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "paginated-trace-trees",
+      "title": "LangSmith: large trace trees now load in *pages* — the root first, branches on demand, filtered search across the whole tree.",
+      "body": "A 2,000-span agent run used to render all at once. Now the trace and thread views fetch the top of the tree, expand branches when you open them, and the search box still matches spans you have not loaded yet. Public shares and workspaces without SmithDB keep the old full load.",
+      "why": "If you have been splitting long runs just so the UI could open them, stop. If your *own* tooling reads the tree via API, nothing changed.",
+      "source": "https://docs.langchain.com/langsmith/changelog",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "r",
+            "label": "root run (page 1)"
+          },
+          {
+            "id": "b",
+            "label": "branch: expand on click"
+          },
+          {
+            "id": "s",
+            "label": "search: matches unloaded spans"
+          },
+          {
+            "id": "x",
+            "label": "public share: full load (unchanged)",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "r",
+            "b"
+          ],
+          [
+            "r",
+            "s"
+          ],
+          [
+            "r",
+            "x"
+          ]
+        ],
+        "caption": "load what you look at"
+      }
+    },
+    {
+      "id": "2026-12-05-29",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "decision-gateway-trajectory",
+      "title": "LangSmith's decision-model gateway now accepts a *trajectory* (`messages` + `message_locations`) — judge an agent run, not just a chat transcript.",
+      "body": "Decision models (the `BaseDecisionModel` API behind `ModelRouterMiddleware` and `AutoModeMiddleware`) can be called through the gateway with a LangSmith trajectory object instead of Chat Completions messages. Tool calls render as tool calls; images, audio and files become placeholders. `raven-1` is the named model id, `latest` the alias, both the same production checkpoint.",
+      "source": "https://docs.langchain.com/langsmith/changelog",
+      "quiz": {
+        "question": "You want a decision model to answer 'did this agent run call a payment tool before confirming with the user?' Which input gives it what it needs?",
+        "options": [
+          "The final answer text",
+          "The trajectory object (`messages` + `message_locations`), so tool calls are visible in order",
+          "A Chat Completions list with only user/assistant turns",
+          "The run's `metadata` dict"
+        ],
+        "answer": 1,
+        "explain": "The question is about *order of tool calls*, which only survives in the trajectory — a chat-only list drops tool calls, the final answer drops everything. This is the same reason `trajectory-evals` exist: the route is the evidence. Pin `raven-1` rather than `latest` if you need the verdict to be reproducible across weeks."
+      }
+    },
+    {
+      "id": "2026-12-05-30",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "gateway-usergroup-tags",
+      "title": "LangSmith Gateway: user-group spend is now a *tag* — `ls_user_group:<id>` — and `gateway.user_group_ids` metadata is gone.",
+      "body": "Usage views break spend down by user group; each gateway run carries an `ls_user_group:<id>` tag, replacing the old metadata key. Runs from before the change show as *Unclassified*. The same release caps `X-Gateway-*` header values and `X-Gateway-Metadata` JSON values at 256 characters (HTTP 400 above that) and adds Export CSV on the spend table.",
+      "why": "Third rename in this area in a month (teams → user groups → tags). Query by tag from now on, and keep gateway metadata values short — a long JSON blob in `X-Gateway-Metadata` will start failing requests.",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    }
+  ]
+}
