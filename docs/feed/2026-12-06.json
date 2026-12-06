@@ -1,0 +1,609 @@
+{
+  "date": "2026-12-06",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-12-06-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "A chain streams *tokens* down one pipe. A graph streams *events* from many nodes — and you choose which to show.",
+      "body": "`chain.stream(x)` yields chunks of the *last* step's output; everything upstream is opaque. `graph.stream(x, stream_mode=['updates', 'messages'])` yields `(node, payload)` pairs, so the UI can say 'retrieving…', then show tokens, then 'checking…'. The graph knows which node is running; a chain does not.",
+      "why": "Interview line: 'The product reason I moved to LangGraph was progress UI — the runtime holds the loop, so it can narrate it.'"
+    },
+    {
+      "id": "2026-12-06-02",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "agent-ladder",
+      "title": "Zoom out and every rung *contains* the one below: a multi-agent system is agents; an agent is a chain in a loop; a chain is prompts.",
+      "body": "The mental model that joins chains, agents and multi-agent is containment, not three unrelated tools. The thing flowing through all of them is the same `messages` list — only *who appends to it* changes: your code, the model's tool loop, or another agent.",
+      "why": "When the three feel disconnected, ask 'what is inside this box?' — the answer is always the previous rung.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "p",
+            "label": "prompt + model"
+          },
+          {
+            "id": "c",
+            "label": "chain: fixed steps"
+          },
+          {
+            "id": "a",
+            "label": "agent: chain + loop + tools"
+          },
+          {
+            "id": "m",
+            "label": "multi-agent: agents as nodes",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "p",
+            "c"
+          ],
+          [
+            "c",
+            "a"
+          ],
+          [
+            "a",
+            "m"
+          ]
+        ],
+        "caption": "each box contains the one before it"
+      }
+    },
+    {
+      "id": "2026-12-06-03",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "hybrid-search",
+      "title": "An exact token like `SKU-88X21` is a lexical query in a semantic costume — BM25 must be in the room.",
+      "body": "Embeddings smear rare identifiers: `SKU-88X21` and `SKU-88X12` land almost on top of each other. A lexical index treats them as different tokens. Hybrid search exists for exactly this class of query.",
+      "quiz": {
+        "question": "Users search 'SKU-88X21 warranty'. Dense-only retrieval returns warranty pages for *other* SKUs. Which change fixes the cause with the least blast radius?",
+        "options": [
+          "Raise `k` from 5 to 20",
+          "Add a cross-encoder reranker",
+          "Add a BM25 retriever and fuse with RRF",
+          "Halve the chunk size"
+        ],
+        "answer": 2,
+        "explain": "A reranker can only reorder what was retrieved — if the right page is not in the candidates, it cannot help. Raising `k` only works if the page ranks in the top 20 at all, which rare tokens rarely do under dense scoring. BM25 scores the exact token; RRF lets it win the fusion for this query while prose queries still lean dense."
+      }
+    },
+    {
+      "id": "2026-12-06-04",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "reducers",
+      "title": "A reducer can *forget*: a sliding-window reducer caps a growing key in three lines.",
+      "body": "`operator.add` grows forever, and every super-step serialises the whole state into a checkpoint. A reducer is any `(old, new) -> merged` function, so bounding the list is a one-liner. For `messages`, prefer `RemoveMessage` so ids stay consistent.",
+      "why": "Checkpoint size is a latency tax paid per step (see `durability-modes`). Unbounded `events`/`logs` keys are the usual culprit.",
+      "code": {
+        "lang": "python",
+        "src": "from typing import Annotated\nfrom typing_extensions import TypedDict\n\ndef last_n(n: int):\n    def reduce(old: list, new: list) -> list:\n        return (old + new)[-n:]\n    return reduce\n\nclass State(TypedDict):\n    events: Annotated[list[str], last_n(20)]\n    # every node appends; the key never exceeds 20 items"
+      }
+    },
+    {
+      "id": "2026-12-06-05",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "interrupt",
+      "title": "Two interrupts in one super-step? Resume them *by id*: `Command(resume={id_a: ..., id_b: ...})`.",
+      "body": "When parallel nodes both call `interrupt()`, the snapshot lists each pending interrupt with an `id` (`[i.id for i in graph.get_state(cfg).interrupts]`). A dict resume addresses each one explicitly; a bare value is ambiguous when more than one is waiting.",
+      "quiz": {
+        "question": "`approve_refund` and `approve_email` run in parallel and both call `interrupt()`. The human approves the refund but rejects the email. Which resume is correct?",
+        "options": [
+          "`Command(resume=True)`",
+          "`Command(resume=[True, False])`",
+          "`Command(resume={refund_id: True, email_id: False})`",
+          "Call `invoke` twice, once per node"
+        ],
+        "answer": 2,
+        "explain": "Parallel interrupts have no reliable order for a list to map onto, and a scalar cannot carry two answers. Keyed by interrupt id, each node gets its own value in one resume call. Read the ids from `get_state(config).interrupts` before you build the approval UI."
+      }
+    },
+    {
+      "id": "2026-12-06-06",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "mlflow-tracing",
+      "title": "`span_type=SpanType.RETRIEVER` is a contract: return `Document`s and the trace UI renders your chunks — and retrieval scorers can find them.",
+      "body": "MLflow treats a RETRIEVER span specially: if its output is a list of `Document` (`page_content`, `metadata`), the UI shows each chunk with its `doc_uri`, and scorers like `RetrievalGroundedness` and `RetrievalRelevance` know where to look. Any other span type is just a blob.",
+      "why": "'No retrieval context found' in `mlflow.genai.evaluate` is almost always a span-type bug, not a retriever bug.",
+      "code": {
+        "lang": "python",
+        "src": "import mlflow\nfrom mlflow.entities import SpanType, Document\n\n@mlflow.trace(span_type=SpanType.RETRIEVER)\ndef retrieve(q: str) -> list[Document]:\n    hits = vs.similarity_search(q, k=4)\n    return [Document(page_content=h.page_content,\n                     metadata={\"doc_uri\": h.metadata[\"source\"]})\n            for h in hits]"
+      }
+    },
+    {
+      "id": "2026-12-06-07",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "token-cost-tracking",
+      "title": "Cache reads are a *fourth* token class: `input_token_details['cache_read']` — bill them at the discount or your dashboard overstates spend.",
+      "body": "`usage_metadata` carries `input_tokens`, `output_tokens`, `total_tokens` — and `input_token_details` with `cache_read`, `cache_creation` and `audio`. Cached input is priced at a fraction of fresh input, so `input_tokens × price` is wrong whenever a stable system prompt is in play.",
+      "why": "With a 6k-token system prompt, 80% of a run's input can be cache reads. Price them right and 'the agent is too expensive' often becomes 'the agent is fine'."
+    },
+    {
+      "id": "2026-12-06-08",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "supervisor-pattern",
+      "title": "Who gets the last word? If a specialist replies to the user directly, the supervisor's output guardrail never runs.",
+      "body": "In a supervisor design every specialist returns control (`goto='supervisor'`) and the supervisor writes the final `AIMessage`. In a handoff/swarm design the active specialist *is* the responder. Pick deliberately: anything that must happen to every reply — guardrails, formatting, feedback tagging — lives with whoever has the last word.",
+      "quiz": {
+        "question": "Your supervisor has an `@after_model` output guardrail. A `billing` specialist starts answering users directly and a redacted-field leak slips through. Which fix is structurally right?",
+        "options": [
+          "Add the guardrail to the `billing` prompt as an instruction",
+          "Route every specialist back to the supervisor; only the supervisor emits the user-facing message",
+          "Lower the specialist's temperature",
+          "Add a reranker to billing's retriever"
+        ],
+        "answer": 1,
+        "explain": "A prompt instruction is a request; a graph edge is a guarantee. If the specialist's output becomes a `ToolMessage` or state key that the supervisor turns into the final reply, the guardrail node is on the only path to the user. In swarm designs you would instead attach the guardrail to *every* agent's model."
+      }
+    },
+    {
+      "id": "2026-12-06-09",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "rag-eval",
+      "title": "`ContextualPrecisionMetric` needs an `expected_output` — precision is judged against the *ideal answer*, not the generated one.",
+      "body": "DeepEval's contextual precision asks 'are the chunks that matter ranked above the ones that do not?' — and 'matter' is defined by the reference answer. Without `expected_output` the metric cannot run; with a sloppy one it grades the wrong thing.",
+      "why": "This is the metric that catches a retriever that *has* the answer at rank 7. Recall says fine; precision says your reranker is missing.",
+      "code": {
+        "lang": "python",
+        "src": "from deepeval import evaluate\nfrom deepeval.metrics import ContextualPrecisionMetric\nfrom deepeval.test_case import LLMTestCase\n\ntc = LLMTestCase(\n    input=\"Can I cancel after 14 days?\",\n    actual_output=answer,\n    expected_output=\"No. Cancellation is free only within 14 days.\",\n    retrieval_context=[c.page_content for c in chunks],\n)\nevaluate(test_cases=[tc], metrics=[ContextualPrecisionMetric(threshold=0.7)])"
+      }
+    },
+    {
+      "id": "2026-12-06-10",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "structured-output",
+      "title": "`method='json_schema'` is *enforced*; `method='function_calling'` is *requested* — same Pydantic class, different failure modes.",
+      "body": "With `json_schema` (OpenAI strict mode) decoding is constrained, so the output always parses — but the schema must be strict-compatible: no open-ended dicts, `additionalProperties: false`, every field present. `function_calling` works on more providers and tolerates looser schemas, but the model can omit a field and you get a validation error at parse time.",
+      "why": "Interview answer: 'Invoices go through `json_schema` because they must parse; anything with `Optional`/`Any` fields goes through `function_calling` and I handle `parsing_error` with `include_raw=True`.'"
+    },
+    {
+      "id": "2026-12-06-11",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "durability-modes",
+      "title": "`durability`: three moments to write the same checkpoint — before the next step, alongside it, or only at the end.",
+      "body": "`sync` writes the checkpoint and *then* starts the next super-step (safest, slowest). `async` kicks off the write and starts the next step in parallel (you may lose the last step on a crash). `exit` writes once when the run ends (fastest; a crash mid-run loses everything since `START`).",
+      "why": "Pick per graph: `sync` for anything with side effects or human approvals, `exit` for a pure batch pipeline you can simply rerun.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "n",
+            "label": "super-step n runs"
+          },
+          {
+            "id": "s",
+            "label": "sync: write → then step n+1"
+          },
+          {
+            "id": "a",
+            "label": "async: write ∥ step n+1"
+          },
+          {
+            "id": "e",
+            "label": "exit: no write until END"
+          },
+          {
+            "id": "end",
+            "label": "END: final checkpoint",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "n",
+            "s"
+          ],
+          [
+            "n",
+            "a"
+          ],
+          [
+            "n",
+            "e"
+          ],
+          [
+            "s",
+            "end"
+          ],
+          [
+            "a",
+            "end"
+          ],
+          [
+            "e",
+            "end"
+          ]
+        ],
+        "caption": "same data, different moment"
+      }
+    },
+    {
+      "id": "2026-12-06-12",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "react-pattern",
+      "title": "An agent that loops forever is stopped by the *runtime*: `recursion_limit` (default 25 super-steps) raises `GraphRecursionError`.",
+      "body": "Every model call and every tool execution is a super-step, so the default allows roughly 12 tool iterations. Raising the limit without a budget just makes the failure more expensive; the real fix is a counter in state or middleware that forces a final answer.",
+      "quiz": {
+        "question": "Your ReAct agent keeps calling `search` with slightly different queries and never answers. What happens by default, and what is the right fix?",
+        "options": [
+          "It runs until the context window is full; fix: a bigger model",
+          "`GraphRecursionError` after 25 super-steps; fix: raise `recursion_limit` *and* add a tool-call budget that forces a final answer",
+          "`ToolNode` refuses after 10 calls; fix: nothing",
+          "The model stops itself; fix: a stricter prompt"
+        ],
+        "answer": 1,
+        "explain": "The limit is a safety net, not a strategy. Catch `GraphRecursionError`, surface a user-facing message, and add a budget (e.g. count tool calls in state and route to `final_answer` at N). Pass a higher limit via `config={'recursion_limit': 50}` only once the budget exists."
+      }
+    },
+    {
+      "id": "2026-12-06-13",
+      "bucket": "next",
+      "type": "code",
+      "topic": "openai-refusal-parser",
+      "title": "Refusals through `with_structured_output`: ask for `include_raw=True`, then read `raw.additional_kwargs['refusal']` before you touch `parsed`.",
+      "body": "When OpenAI refuses inside a structured-output call, there is no JSON to parse: `parsed` is `None` and the refusal text sits on the raw `AIMessage`. The 1.8.6 change moved that check into the output-parser step, so the model call itself no longer raises — your code has to look.",
+      "why": "A refusal that surfaces as a `ValidationError` gets retried three times by a naive loop. Branch on it explicitly and show the user *why*.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_openai import ChatOpenAI\nfrom pydantic import BaseModel\n\nclass Invoice(BaseModel):\n    vendor: str\n    total: float\n\nllm = ChatOpenAI(model=\"gpt-5\").with_structured_output(Invoice, include_raw=True)\nout = llm.invoke(text)\nif out[\"parsed\"] is None:\n    why = out[\"raw\"].additional_kwargs.get(\"refusal\") or out[\"parsing_error\"]\n    raise RefusedOrUnparsable(str(why))"
+      }
+    },
+    {
+      "id": "2026-12-06-14",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "model-profile-cache-policy",
+      "title": "A cache policy only pays if the *prefix* is byte-stable — put what changes last.",
+      "body": "Prefix caching matches from token 0 forward: one changed token near the top invalidates everything after it. The profile tells you *whether* a model caches automatically or needs explicit breakpoints; your prompt layout decides whether it ever hits.",
+      "quiz": {
+        "question": "Your system prompt starts with `today = 2026-12-06 10:42:17`, then 6k tokens of policy, then the user turn. Cache hit rate is ~0%. What fixes it?",
+        "options": [
+          "Shorten the policy text",
+          "Move the timestamp after the policy (or into the user turn) so the 6k prefix is identical across calls",
+          "Switch to a model with a bigger context window",
+          "Lower the temperature"
+        ],
+        "answer": 1,
+        "explain": "The timestamp changes every second, so no two calls share a prefix. Put it last and the 6k policy becomes a cached prefix on every call. Same rule for user ids, request ids and 'you are talking to {name}' — volatile text goes at the end."
+      }
+    },
+    {
+      "id": "2026-12-06-15",
+      "bucket": "next",
+      "type": "code",
+      "topic": "content-blocks-standard",
+      "title": "Iterate `content_blocks` by `type` — text, reasoning, tool_call — one loop that works for OpenAI, Anthropic and Gemini.",
+      "body": "`msg.content` is whatever the provider sent: a string here, a list of dicts there. `msg.content_blocks` normalises it into typed blocks, so the same loop logs reasoning, prints text and dispatches tool calls regardless of vendor.",
+      "why": "Provider-switching middleware (`model-router`, fallbacks) is only safe when nothing downstream reads raw `content`.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.chat_models import init_chat_model\n\nmsg = init_chat_model(\"anthropic:claude-sonnet-4-5\").invoke(\"Plan a 3-step RAG eval.\")\nfor b in msg.content_blocks:\n    if b[\"type\"] == \"reasoning\":\n        log.debug(b.get(\"reasoning\", \"\"))\n    elif b[\"type\"] == \"text\":\n        print(b[\"text\"])\n    elif b[\"type\"] == \"tool_call\":\n        dispatch(b[\"name\"], b[\"args\"])"
+      }
+    },
+    {
+      "id": "2026-12-06-16",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "paginated-trace-trees",
+      "title": "Debugging a 5,000-span trace: filter the *whole tree* first, expand only the branch that lit up.",
+      "body": "With pagination the UI loads the root and first page of children; sibling branches stay collapsed. A filtered search still runs across the whole tree, so the workflow flips: search for `error` or a tool name first, then open just the matching branch. Expanding everything is the slow path now.",
+      "why": "Deep-agent traces with sub-agents are exactly the ones that used to hang the browser — this is the fix, but only if you search before you scroll.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "r",
+            "label": "root span (page 1)"
+          },
+          {
+            "id": "f",
+            "label": "filter: error / tool name"
+          },
+          {
+            "id": "m",
+            "label": "matching branch expands"
+          },
+          {
+            "id": "s",
+            "label": "siblings stay collapsed"
+          },
+          {
+            "id": "d",
+            "label": "span detail",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "r",
+            "f"
+          ],
+          [
+            "f",
+            "m"
+          ],
+          [
+            "f",
+            "s"
+          ],
+          [
+            "m",
+            "d"
+          ]
+        ],
+        "caption": "search, then expand"
+      }
+    },
+    {
+      "id": "2026-12-06-17",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "decision-gateway-trajectory",
+      "title": "`message_locations` tells the decision model *where to look* — judge the handoff, not all 80 messages.",
+      "body": "A trajectory submission is the full `messages` list plus `message_locations` that point at the turns under judgment. The judge gets the whole run for context but a narrow target for the verdict: 'did the agent call `pay()` without approval at step 14?' rather than 'was this conversation good?'.",
+      "why": "Judges drift on long transcripts. Pointing at the span you care about is how trajectory evals stay as sharp as single-turn ones."
+    },
+    {
+      "id": "2026-12-06-18",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "gateway-usergroup-tags",
+      "title": "Tag vs metadata: a *tag* is a dimension you group by; metadata describes one request. User-group spend moved to tags for that reason.",
+      "body": "`ls_user_group:<id>` is a tag with a stable id, so spend can be broken down by it. The old `gateway.user_group_ids` metadata was per-request free text — fine for reading one trace, useless for a `GROUP BY`.",
+      "why": "Design rule for your own telemetry: if you will ever aggregate on it (tenant, feature, experiment), make it a tag with a fixed vocabulary, not a metadata string."
+    },
+    {
+      "id": "2026-12-06-19",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "prompt-cache-prefix",
+      "title": "Order a prompt like a cache line: system → tools → few-shot → memory → user. Stable first, volatile last.",
+      "body": "Tool schemas and few-shot examples rarely change, so they belong in the cached prefix. Retrieved memories change per user, the question changes per turn — they go after. In `create_agent` the order is already right; it is your `@dynamic_prompt` that can break it by injecting a timestamp or user name on line one.",
+      "why": "A prompt that hits the cache 90% of the time is often cheaper than a prompt half its length that never does."
+    },
+    {
+      "id": "2026-12-06-20",
+      "bucket": "next",
+      "type": "code",
+      "topic": "checkpoint-serializer",
+      "title": "Checkpointers serialise with `JsonPlusSerializer` — `pickle_fallback=True` is the escape hatch for a DataFrame in state (and a smell).",
+      "body": "State must be serialisable to be checkpointed. JSON-plus handles Pydantic, datetimes and messages; a DataFrame or a client object is not covered and raises on the first write. The fallback pickles it — which works, but makes checkpoints large and unreadable from the UI.",
+      "why": "The better fix is offloading: keep the object in the Store or S3 and put its *key* in state (see `context-offloading`).",
+      "code": {
+        "lang": "python",
+        "src": "from langgraph.checkpoint.memory import InMemorySaver\nfrom langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer\n\nsaver = InMemorySaver(serde=JsonPlusSerializer(pickle_fallback=True))\ngraph = builder.compile(checkpointer=saver)\n\n# prefer: store the DataFrame, keep only its key in state\n# state[\"df_key\"] = store.put((\"runs\", run_id), \"df\", {\"uri\": s3_uri})"
+      }
+    },
+    {
+      "id": "2026-12-06-21",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "tool-artifacts",
+      "title": "`response_format='content_and_artifact'`: the model reads `content`; the big `artifact` rides on the `ToolMessage`, never into the prompt.",
+      "body": "A tool declared with `@tool(response_format='content_and_artifact')` returns a tuple. The first part becomes `ToolMessage.content` (what the model sees); the second lands on `ToolMessage.artifact` — a DataFrame, an image, raw JSON — for the next tool, the state or the UI.",
+      "why": "This is context offloading built into the tool contract: a 30k-token API response becomes a one-line summary for the model and a full object for your code.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "t",
+            "label": "tool returns (content, artifact)"
+          },
+          {
+            "id": "c",
+            "label": "ToolMessage.content"
+          },
+          {
+            "id": "a",
+            "label": "ToolMessage.artifact"
+          },
+          {
+            "id": "m",
+            "label": "model sees content"
+          },
+          {
+            "id": "u",
+            "label": "state / next tool / UI gets artifact",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "t",
+            "c"
+          ],
+          [
+            "t",
+            "a"
+          ],
+          [
+            "c",
+            "m"
+          ],
+          [
+            "a",
+            "u"
+          ]
+        ],
+        "caption": "one call, two audiences"
+      }
+    },
+    {
+      "id": "2026-12-06-22",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "astream-events",
+      "title": "`astream_events` is the firehose: every Runnable, every start/stream/end — filter with tags or drown.",
+      "body": "`stream_mode='messages'` gives you tokens per node; `astream_events(version='v2')` gives you *everything*, including retriever starts, parser ends and nested chains. The filter knobs are `include_names`, `include_types` and `include_tags`, and tags are the one you control.",
+      "quiz": {
+        "question": "You want to stream only the tokens of the final 'answer' model, not the router model that runs first. Cleanest way?",
+        "options": [
+          "`stream_mode='values'` and print the last message",
+          "Tag the final model `.with_config(tags=['final'])` and consume `on_chat_model_stream` events with `include_tags=['final']`",
+          "Use `include_names=['answer']` — the node name covers the model inside it",
+          "Stream everything and drop events whose text looks like routing"
+        ],
+        "answer": 1,
+        "explain": "Events are emitted per Runnable, and the chat model inside a node has its own name — `include_names=['answer']` matches the node wrapper, not the model's token events. A tag propagates through config to the model you attach it to, so `include_tags` selects exactly that model's stream."
+      }
+    },
+    {
+      "id": "2026-12-06-23",
+      "bucket": "next",
+      "type": "code",
+      "topic": "mlflow-search-traces",
+      "title": "Yesterday's prod traces are today's eval set: `search_traces()` → `mlflow.genai.evaluate(data=df)`.",
+      "body": "`search_traces` returns a DataFrame with inputs, outputs and the full trace; `evaluate` accepts that DataFrame directly, so scorers run on real traffic without a `predict_fn`. Filter by tag, time or status to pick the slice you care about.",
+      "why": "This is the offline half of online scorers: same scorers, but you choose the sample and can re-run after a fix.",
+      "code": {
+        "lang": "python",
+        "src": "import mlflow\nfrom mlflow.genai.scorers import RelevanceToQuery, Safety\n\ndf = mlflow.search_traces(\n    experiment_ids=[\"7\"],\n    filter_string=\"tags.env = 'prod' AND attributes.status = 'OK'\",\n    max_results=200,\n)\nmlflow.genai.evaluate(data=df, scorers=[RelevanceToQuery(), Safety()])"
+      }
+    },
+    {
+      "id": "2026-12-06-24",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "langsmith-dataset-splits",
+      "title": "Splits turn one dataset into `train` / `dev` / `test` — tune the prompt on `dev`, report on `test`, never both.",
+      "body": "Examples carry a `split` label; `client.list_examples(dataset_name=..., splits=['test'])` feeds exactly one slice to `evaluate()`. Prompt optimisers (SmithTune, promptim, a human with a playground) overfit to whatever they can see — so the number you put in the PR must come from examples they never saw.",
+      "why": "Interview: 'How do you know the prompt change is real and not memorised?' — 'Held-out split; the optimiser only saw `dev`.'"
+    },
+    {
+      "id": "2026-12-06-25",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "agentic-rag-control-flow",
+      "title": "Agentic RAG is not 'more retrieval rounds' — it is the *model* deciding whether, what and when to retrieve (PKU survey, Nov 30).",
+      "body": "The survey ranks orchestration by who decides control flow: linear → branching → iterative → recursive → agentic. The first four are fixed by the designer at build time, however many rounds they run. Only in agentic RAG does the model choose at run time whether to retrieve, how to phrase the query, which source, and when to stop.",
+      "why": "LangGraph translation: a `should_retrieve` conditional edge decided by the model is agentic; a `for i in range(3)` loop around the retriever is iterative, not agentic.",
+      "source": "https://arxiv.org/abs/2611.30181"
+    },
+    {
+      "id": "2026-12-06-26",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "rag-evidence-counterfactual",
+      "title": "'Retrieved but ignored' looks identical to 'never retrieved' in a correctness score — a counterfactual eval tells them apart.",
+      "body": "The survey's eval recommendation: record which evidence was *available*, whether the answer *depended* on it, and what retrieval cost. The cheap probe is counterfactual — remove or contradict the evidence and watch whether the answer moves.",
+      "quiz": {
+        "question": "Faithfulness is 0.95 but correctness is 0.6. You suspect the model answers from memory and ignores the chunks. Which test proves it?",
+        "options": [
+          "Raise `k` and re-run correctness",
+          "Replace the retrieved chunks with ones that *contradict* the truth and check whether answers change",
+          "Run a G-Eval helpfulness metric",
+          "Lower temperature to 0"
+        ],
+        "answer": 1,
+        "explain": "If answers stay the same under contradicting evidence, the model is not reading the context — faithfulness was scoring agreement by coincidence. If answers flip, retrieval is used and the problem is upstream (wrong chunks). One experiment, two diagnoses that need opposite fixes."
+      },
+      "source": "https://arxiv.org/abs/2611.30181"
+    },
+    {
+      "id": "2026-12-06-27",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "sandbox-cli-wait",
+      "title": "`langsmith sandboxes create --wait --timeout 5m`: the CLI now blocks until the sandbox is ready — and `start` waits by default.",
+      "body": "Before, `create` returned immediately and your script polled. Now `--wait` (with `--timeout`, default `5m`) returns when the sandbox is usable, `start` waits unless you pass `--wait=false`, and the per-workspace sandbox count limit is gone.",
+      "why": "CI scripts for code evaluators (`evaluators upload --advanced`) get simpler: create, wait, run, no polling loop.",
+      "code": {
+        "lang": "bash",
+        "src": "langsmith sandboxes create --wait --timeout 5m --json   # blocks until ready\nlangsmith sandboxes start <id>                        # waits by default now\nlangsmith sandboxes start <id> --wait=false           # old fire-and-forget"
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-06-28",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "agent-auth-byo-slack",
+      "title": "Agent Auth: bring your *own* Slack app — register it, install it, then read `status` before the agent talks.",
+      "body": "`POST /v1/agent-auth/apps` with `provider: \"slack\"` registers an existing app; `POST /apps/{app_id}/installations` installs it into a workspace; `GET .../installations/{id}` reports `status`. Sessions now carry a `kind`, and Microsoft Teams bots use `provider: microsoft-teams` with `source: existing`.",
+      "why": "The pattern is the same as OAuth for tools: app → installation → session. An agent that posts before the installation is `active` is the bug this flow prevents.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "s",
+            "label": "your Slack app"
+          },
+          {
+            "id": "r",
+            "label": "POST /v1/agent-auth/apps (provider: slack)"
+          },
+          {
+            "id": "i",
+            "label": "POST /apps/{id}/installations"
+          },
+          {
+            "id": "g",
+            "label": "GET installation → status"
+          },
+          {
+            "id": "a",
+            "label": "agent session (kind)",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "s",
+            "r"
+          ],
+          [
+            "r",
+            "i"
+          ],
+          [
+            "i",
+            "g"
+          ],
+          [
+            "g",
+            "a"
+          ]
+        ],
+        "caption": "register → install → check → act"
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-06-29",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "engine-investigation-loop",
+      "title": "Engine now asks *you* mid-investigation when the expected behaviour is unclear — and carries the answer into the next one.",
+      "body": "From the Dec 3 post: with the Goal 'generated content gets used in campaigns', Engine found that video requests with follow-up edits were rarely published. The cause: 'change the closing slide' regenerated the whole video and altered approved scenes. The fix edits only the relevant scenes — and the revision cases were added to the regression dataset *before* the fix shipped.",
+      "why": "The loop to copy, with or without Engine: goal → metric on traces → compare diverging paths → fix → add the failing cases to the dataset → evaluate → ship.",
+      "source": "https://www.langchain.com/blog/goal-oriented-agent-improvement-langsmith-engine"
+    },
+    {
+      "id": "2026-12-06-30",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "dataset-list-rate-limit",
+      "title": "Dataset *list* calls are now rate-limited per API key and user — a CI job that enumerates datasets in a loop gets 429s.",
+      "body": "Bursts of `list_datasets()` return 429. Most loops do not need the list at all: `read_dataset(dataset_name=...)` fetches one by name, and `--if-not-exists` makes creation idempotent. Cache dataset ids in the pipeline, and back off on 429 instead of retrying instantly.",
+      "why": "Rate limits on list endpoints are the platform telling you the pattern is wrong: look up by name, not by scanning.",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 {
   "learner": "Parth",
-  "updated": "2026-12-05",
+  "updated": "2026-12-06",
   "goal": "AI engineer: LangChain, LangGraph, RAG, agentic systems, MLflow, observability and evals",
   "known": [
     "langchain-vs-langgraph",
@@ -139,19 +139,31 @@
     "pause-turn-middleware",
     "engine-goals",
     "dpo-from-traces",
-    "verifier-calibration"
+    "verifier-calibration",
+    "openai-refusal-parser",
+    "model-profile-cache-policy",
+    "content-blocks-standard",
+    "paginated-trace-trees",
+    "decision-gateway-trajectory",
+    "gateway-usergroup-tags",
+    "prompt-cache-prefix",
+    "checkpoint-serializer",
+    "tool-artifacts",
+    "astream-events",
+    "mlflow-search-traces",
+    "langsmith-dataset-splits"
   ],
   "struggled_with": [
     "langchain-vs-langgraph (initially felt too abstract — needs concrete analogies)",
     "connecting chains, agents, multi-agent into one mental model"
   ],
   "next": [
-    "openai-refusal-parser",
-    "model-profile-cache-policy",
-    "content-blocks-standard",
-    "paginated-trace-trees",
-    "decision-gateway-trajectory",
-    "gateway-usergroup-tags"
+    "agentic-rag-control-flow",
+    "rag-evidence-counterfactual",
+    "sandbox-cli-wait",
+    "agent-auth-byo-slack",
+    "engine-investigation-loop",
+    "dataset-list-rate-limit"
   ],
   "stack": [
     "LangChain",
