@@ -1,0 +1,610 @@
+{
+  "date": "2026-12-07",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-12-07-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "Hand each one a *second* message and the difference shows: a chain makes you carry the history, a graph carries it by `thread_id`.",
+      "body": "`chain.invoke({'question': q})` is stateless — turn two only knows turn one if your code pastes it in. `graph.invoke({'messages': [msg]}, {'configurable': {'thread_id': 'u1'}})` appends to a state the checkpointer already holds. Same model, same prompt; the *runtime* owns the memory in one and *you* own it in the other.",
+      "why": "Interview framing: 'LangChain composes calls, LangGraph composes *state over time*.' A thread id is the simplest proof."
+    },
+    {
+      "id": "2026-12-07-02",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "agent-ladder",
+      "title": "Pick the rung from the *requirement*, not the hype: deterministic + fixed steps is a chain, even in 2026.",
+      "body": "The ladder is a cost curve. Each rung up buys flexibility and pays in latency, tokens and eval complexity. The right rung is the lowest one that meets the requirement.",
+      "quiz": {
+        "question": "Requirement: extract `invoice_no`, `total`, `due_date` from uploaded PDFs; must give the same output for the same file every run; 50k documents a day. Which rung?",
+        "options": [
+          "A ReAct agent with an `extract` tool",
+          "A chain: loader → splitter → `with_structured_output(Invoice)`",
+          "A supervisor with a reader and a validator agent",
+          "An agent with a code-execution sandbox"
+        ],
+        "answer": 1,
+        "explain": "Nothing here needs a decision at run time: the steps are known, the output type is fixed, and determinism plus volume punish every extra LLM call. A chain with enforced structured output is cheapest, most testable and most repeatable. Agents earn their place when *what to do next* depends on what was just seen — not here."
+      }
+    },
+    {
+      "id": "2026-12-07-03",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "rag-chunking",
+      "title": "`add_start_index=True`: a chunk that knows its *offset* can fetch its neighbours at answer time.",
+      "body": "Small chunks retrieve well but read badly. If each chunk carries `start_index` (character offset in the parent document), you can expand a hit to the chunks before and after it *after* retrieval — without a parent-document store.",
+      "why": "Cheapest version of 'retrieve small, read big'. One flag at split time, five lines at query time.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_text_splitters import RecursiveCharacterTextSplitter\n\nsplitter = RecursiveCharacterTextSplitter(\n    chunk_size=400, chunk_overlap=0, add_start_index=True)\nchunks = splitter.split_documents(docs)\n\ndef expand(hit, chunks, window=1):\n    same = sorted((c for c in chunks if c.metadata['source'] == hit.metadata['source']),\n                  key=lambda c: c.metadata['start_index'])\n    i = next(k for k, c in enumerate(same) if c.metadata['start_index'] == hit.metadata['start_index'])\n    return same[max(0, i - window): i + window + 1]"
+      }
+    },
+    {
+      "id": "2026-12-07-04",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "checkpointing",
+      "title": "Time travel is three calls: find a snapshot in `get_state_history`, fork it with `update_state`, run `invoke(None, fork)`.",
+      "body": "`get_state_history(config)` yields `StateSnapshot`s newest-first; `snapshot.next` tells you which node was about to run. `update_state` on that snapshot's config writes a *new* checkpoint as a child — a branch. Invoking with `None` as input resumes from a checkpoint instead of starting over.",
+      "why": "This is how you reproduce a bad run with one field changed — the debugging move that makes checkpointers worth their Postgres bill.",
+      "code": {
+        "lang": "python",
+        "src": "config = {'configurable': {'thread_id': 't1'}}\nhistory = list(graph.get_state_history(config))        # newest first\n\npast = next(s for s in history if s.next == ('draft',))  # about to run 'draft'\nfork = graph.update_state(past.config, {'tone': 'formal'})  # new branch\nresult = graph.invoke(None, fork)                         # replay from there\n# the original thread's checkpoints are untouched"
+      }
+    },
+    {
+      "id": "2026-12-07-05",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "supervisor-pattern",
+      "title": "The cheapest supervisor is `create_agent` with each specialist wrapped as a `@tool`.",
+      "body": "No handoff tools, no `Command.PARENT`: the supervisor is an ordinary tool-calling agent, and each specialist is a tool whose body calls `specialist.invoke(...)` and returns the last message's text. The supervisor keeps the user; specialists only ever see the question they were handed.",
+      "why": "Start here. Upgrade to graph-level handoffs only when a specialist must *own the conversation* — that is where the structural guardrail problems from last week appear.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "u",
+            "label": "user"
+          },
+          {
+            "id": "s",
+            "label": "supervisor (create_agent)"
+          },
+          {
+            "id": "r",
+            "label": "@tool research_agent"
+          },
+          {
+            "id": "b",
+            "label": "@tool billing_agent"
+          },
+          {
+            "id": "a",
+            "label": "answer",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "u",
+            "s"
+          ],
+          [
+            "s",
+            "r"
+          ],
+          [
+            "s",
+            "b"
+          ],
+          [
+            "r",
+            "s"
+          ],
+          [
+            "b",
+            "s"
+          ],
+          [
+            "s",
+            "a"
+          ]
+        ],
+        "caption": "specialists return text; only the supervisor talks to the user"
+      }
+    },
+    {
+      "id": "2026-12-07-06",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "reducers",
+      "title": "Two parallel nodes, one key, no reducer — the graph does not pick a winner. It raises.",
+      "body": "A key without a reducer accepts *one* write per super-step. Fan-out makes multiple writes land in the same step, and LangGraph refuses to guess which should win. The fix is a reducer that says how to merge, not a try/except.",
+      "quiz": {
+        "question": "`State` has `count: int` with no `Annotated` reducer. Nodes `a` and `b` run in parallel after `START` and each returns `{'count': 1}`. What happens?",
+        "options": [
+          "`count` becomes 2",
+          "`count` becomes 1 — last writer wins",
+          "`InvalidUpdateError`: can receive only one value per step",
+          "`count` becomes `[1, 1]`"
+        ],
+        "answer": 2,
+        "explain": "Without a reducer the channel is 'last value, one write per step', and two writes in one step is a hard error — on purpose, because silent overwrite is the worst outcome. `Annotated[int, operator.add]` makes it 2. The same rule is why `messages` always needs `add_messages` once you fan out."
+      }
+    },
+    {
+      "id": "2026-12-07-07",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "rag-eval",
+      "title": "Score the retriever and the generator *separately*, or you will tune the wrong half.",
+      "body": "Two DeepEval metrics look at the retriever (`ContextualPrecision`, `ContextualRecall` — did the right chunks come back, near the top?). Two look at the generator (`Faithfulness`, `AnswerRelevancy` — given these chunks, was the answer grounded and on point?). A low end-to-end score with high retrieval scores means stop touching the embeddings.",
+      "why": "The commonest RAG mistake: re-chunking the corpus for a week when the prompt was the problem. The 2×2 tells you which week to spend."
+    },
+    {
+      "id": "2026-12-07-08",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "interrupt",
+      "title": "`__interrupt__` is a key in the *return value* — your API handler reads it like any other field.",
+      "body": "When a node calls `interrupt(payload)`, `invoke` returns early with `'__interrupt__': [Interrupt(...)]`. Each has `.value` (what you passed) and `.id`. Your HTTP layer turns that into a 'needs approval' response; a later request resumes with `Command(resume=...)` on the same `thread_id`.",
+      "why": "Treat the interrupt like a return type, not an exception: it is the contract between the graph and the UI.",
+      "code": {
+        "lang": "python",
+        "src": "from langgraph.types import Command\n\nconfig = {'configurable': {'thread_id': 'order-42'}}\nout = graph.invoke({'messages': [msg]}, config)\n\nif '__interrupt__' in out:\n    pending = out['__interrupt__'][0]\n    print(pending.id, pending.value)     # e.g. {'ask': 'refund £120?'}\n    # ...later, from another request:\n    out = graph.invoke(Command(resume={'approved': True}), config)"
+      }
+    },
+    {
+      "id": "2026-12-07-09",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "streaming-modes",
+      "title": "`get_stream_writer()` inside a tool: your own progress lines in the stream, with no callback plumbing.",
+      "body": "Call `writer = get_stream_writer()` anywhere under a running graph — a node, a tool, a helper — and `writer({'step': 'parsing page 3/9'})` shows up to anyone consuming `stream_mode='custom'`. No config threading, no callback classes; the runtime finds the current run via context vars.",
+      "why": "This is the mode for 'inside a long tool' progress. `updates` only fires when the node *finishes*; `custom` fires whenever you say so."
+    },
+    {
+      "id": "2026-12-07-10",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "mlflow-tracing",
+      "title": "Ground truth attached to a trace is an *expectation*; a human thumbs-up is *feedback*. MLflow stores both as assessments, but scorers read only one.",
+      "body": "`mlflow.log_feedback` records a judgement about what happened. `mlflow.log_expectation` records what *should* have happened — and `Correctness`-style scorers look there when you evaluate on traces.",
+      "quiz": {
+        "question": "A labeller writes the correct answer for 50 production traces so you can score `Correctness` on them next week. Which call stores the labels where the scorer will find them?",
+        "options": [
+          "`mlflow.log_feedback(trace_id, name='correct', value=True)`",
+          "`mlflow.log_expectation(trace_id, name='expected_response', value=answer)`",
+          "`mlflow.update_current_trace(tags={'expected': answer})`",
+          "`mlflow.log_param('expected', answer)`"
+        ],
+        "answer": 1,
+        "explain": "Expectations are the ground-truth half of an assessment; `evaluate(data=traces)` lifts them into the `expectations` column that `Correctness` and `ExpectationsGuidelines` read. Feedback is for scores and human verdicts, tags are for search, and params belong to training runs, not traces."
+      }
+    },
+    {
+      "id": "2026-12-07-11",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "tools-docstring",
+      "title": "An argument the model must *not* choose: `Annotated[..., InjectedToolArg]` keeps it out of the schema and in the call.",
+      "body": "API keys, user ids, DB handles — the model should never see or invent them. `InjectedToolArg` removes the parameter from `tool_call_schema` (what gets sent to the model) but `invoke` still requires it, so *your* code supplies it when executing the call.",
+      "why": "Prevents the classic bug where the model hallucinates a `user_id` and the tool happily queries it. Schema and execution are two different contracts.",
+      "code": {
+        "lang": "python",
+        "src": "from typing import Annotated\nfrom langchain_core.tools import tool, InjectedToolArg\n\n@tool\ndef get_orders(status: str, user_id: Annotated[str, InjectedToolArg]) -> str:\n    \"\"\"List the current user's orders with the given status.\"\"\"\n    return db.orders(user_id=user_id, status=status)\n\nget_orders.tool_call_schema.model_json_schema()['properties'].keys()  # dict_keys(['status'])\nget_orders.invoke({'status': 'open', 'user_id': session.user_id})      # you inject it"
+      }
+    },
+    {
+      "id": "2026-12-07-12",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "guardrails",
+      "title": "Three gates, three hooks: `@before_model`, `@after_model`, `@wrap_tool_call` — every guardrail is one of them.",
+      "body": "Input checks (jailbreak, PII in) go before the model. Output checks (policy, format, refusal rewrite) go after. Tool checks (allow-list, argument validation, dry-run) wrap the tool call. Middleware gives each a named slot, so the guardrail is not smeared across prompts and nodes.",
+      "why": "When asked 'where do you put guardrails?', answer with the three slots and one example each. It shows you know the agent loop, not just the model.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "i",
+            "label": "user input"
+          },
+          {
+            "id": "b",
+            "label": "@before_model"
+          },
+          {
+            "id": "m",
+            "label": "model"
+          },
+          {
+            "id": "a",
+            "label": "@after_model"
+          },
+          {
+            "id": "w",
+            "label": "@wrap_tool_call"
+          },
+          {
+            "id": "t",
+            "label": "tool",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "i",
+            "b"
+          ],
+          [
+            "b",
+            "m"
+          ],
+          [
+            "m",
+            "a"
+          ],
+          [
+            "a",
+            "w"
+          ],
+          [
+            "w",
+            "t"
+          ]
+        ],
+        "caption": "input gate → model → output gate → tool gate"
+      }
+    },
+    {
+      "id": "2026-12-07-13",
+      "bucket": "next",
+      "type": "code",
+      "topic": "agentic-rag-control-flow",
+      "title": "Agentic RAG in ten lines: make the retriever a *tool* and let the model decide whether to call it.",
+      "body": "`create_retriever_tool` turns any retriever into a tool with a name and a description. Bound to `create_agent`, the model now chooses: answer directly, search once, or search twice with a rewritten query. The description is the control flow — write it like a routing rule.",
+      "why": "The survey's point in practice: the difference between RAG and agentic RAG is *who decides to retrieve*, and here it is one tool description.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.agents import create_agent\nfrom langchain_core.tools import create_retriever_tool\n\nsearch_docs = create_retriever_tool(\n    vectorstore.as_retriever(search_kwargs={'k': 4}),\n    'search_docs',\n    'Search the product docs. Use for questions about features, limits or pricing.',\n)\nagent = create_agent('openai:gpt-4.1-mini', tools=[search_docs],\n    system_prompt='Use search_docs for product questions; otherwise answer directly.')\nagent.invoke({'messages': [{'role': 'user', 'content': 'What is the API rate limit?'}]})"
+      }
+    },
+    {
+      "id": "2026-12-07-14",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "agentic-rag-control-flow",
+      "title": "Agentic RAG *loses* to plain RAG when every query needs retrieval anyway — the decision step is a paid LLM call.",
+      "body": "Letting the model decide costs a round trip before the first search. If 95% of traffic needs exactly one retrieval, that decision is pure latency. Agentic RAG pays off when queries are *mixed*: some need none, some need several hops.",
+      "quiz": {
+        "question": "An internal docs bot: every question is about the docs, one search almost always suffices, p95 latency must stay under 2 s. Which design?",
+        "options": [
+          "Agentic RAG with a `search_docs` tool",
+          "Plain RAG: always retrieve, then generate",
+          "Agentic RAG plus a query-rewrite tool",
+          "Agentic RAG with `recursion_limit=2`"
+        ],
+        "answer": 1,
+        "explain": "When retrieval is always needed, the agent's 'should I search?' call buys nothing and costs a model round trip on every request. Fixed retrieve-then-generate is faster, cheaper and easier to evaluate. Reach for the agentic loop when the *mix* of queries justifies a decision."
+      }
+    },
+    {
+      "id": "2026-12-07-15",
+      "bucket": "next",
+      "type": "code",
+      "topic": "rag-evidence-counterfactual",
+      "title": "The counterfactual test in code: feed *wrong* chunks; if the answer does not move, the model is not reading.",
+      "body": "Faithfulness checks the answer against the chunks it was given. It cannot tell you whether the model *used* them or answered from memory. The counterfactual does: same question, decoy chunks, assert the answer changed.",
+      "why": "Catches the silent failure where retrieval is broken and nobody notices because the model knows the public answer anyway.",
+      "code": {
+        "lang": "python",
+        "src": "def test_model_reads_the_evidence():\n    q = 'What is the refund window?'\n    real = answer(q, chunks=retrieve(q))\n    decoy = answer(q, chunks=retrieve('How do I reset my password?'))\n\n    assert '14 days' in real\n    # grounded answers must move when the evidence moves\n    assert '14 days' not in decoy or 'not in the provided' in decoy.lower()"
+      }
+    },
+    {
+      "id": "2026-12-07-16",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "sandbox-cli-wait",
+      "title": "`--wait` is a pattern, not a flag: any `create` that returns before the resource is *usable* needs a readiness poll — the CLI now owns it.",
+      "body": "`langsmith sandboxes create` used to return the moment the record existed; your script then had to loop on status until `ready`. `--wait --timeout 5m` moves that loop into the CLI, with a non-zero exit on timeout so CI fails loudly instead of running evaluators against a cold sandbox.",
+      "why": "The same shape as `kubectl wait` and `aws ... wait`. In an interview, 'eventually-ready resources need an explicit wait or a race' is the sentence."
+    },
+    {
+      "id": "2026-12-07-17",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "agent-auth-byo-slack",
+      "title": "Agent Auth is a three-stage lifecycle: *register* the app, *install* it into a workspace, *check status* before every send.",
+      "body": "Registration gives LangSmith your Slack app's credentials. Installation is the workspace granting that app a token. Status is whether that token is still valid *right now* — revocations and scope changes happen outside your code, so the agent reads status instead of assuming.",
+      "why": "Auth for agents is a lifecycle, not a secret in an env var. The status check is what keeps a revoked token from becoming a 401 mid-conversation.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "r",
+            "label": "register app (credentials)"
+          },
+          {
+            "id": "i",
+            "label": "install to workspace (token)"
+          },
+          {
+            "id": "s",
+            "label": "status check"
+          },
+          {
+            "id": "t",
+            "label": "agent sends",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "r",
+            "i"
+          ],
+          [
+            "i",
+            "s"
+          ],
+          [
+            "s",
+            "t"
+          ]
+        ],
+        "caption": "status is read, never assumed"
+      }
+    },
+    {
+      "id": "2026-12-07-18",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "engine-investigation-loop",
+      "title": "Answer Engine's question *as a rule*, not a verdict — the clarification is reused in later investigations.",
+      "body": "When Engine asks 'is truncating to 10 results intended?', a 'yes' closes one investigation. 'Yes — results are capped at 10 unless the user asks for more' becomes a spec Engine carries forward, so the next anomaly in that code path is judged against it instead of re-asked.",
+      "why": "Your answers are becoming the agent's written behaviour spec. Write them like acceptance criteria."
+    },
+    {
+      "id": "2026-12-07-19",
+      "bucket": "next",
+      "type": "code",
+      "topic": "dataset-list-rate-limit",
+      "title": "Stop enumerating: `has_dataset` and `read_dataset(dataset_name=)` are point lookups — the *list* endpoint is the one that now 429s.",
+      "body": "CI scripts that scan `list_datasets()` to find one by name do O(datasets) work for an O(1) question, and now hit a per-key rate limit. Ask for the dataset by name, create it if missing, and never page the list in a hot path.",
+      "why": "Rate limits on list endpoints are a hint about the API's intended shape: look up by key, list only for humans.",
+      "code": {
+        "lang": "python",
+        "src": "from langsmith import Client\n\nclient = Client()\nNAME = 'rag-regressions'\n\nif not client.has_dataset(dataset_name=NAME):\n    client.create_dataset(NAME, description='one row per real failure')\n\nds = client.read_dataset(dataset_name=NAME)   # one call, no paging\nprint(ds.id, ds.example_count)"
+      }
+    },
+    {
+      "id": "2026-12-07-20",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "thread-history-max-state-bytes",
+      "title": "`LANGGRAPH_THREAD_HISTORY_MAX_STATE_BYTES` caps a history response by *bytes*: newest first, stop before the entry that would bust the budget.",
+      "body": "Agent Server's `/threads/{id}/history` returns a list of full state snapshots. With a large `messages` key that is tens of MB per call. The env var (off by default) sets a byte budget; the server returns the newest snapshots that fit and drops the rest. Pair it with `select` and `limit` for cheap probes.",
+      "why": "Three dials for the same endpoint: `limit` (how many), `select` (which fields), and this one (how big). Know all three before the ops team asks why the API pod OOMs.",
+      "source": "https://docs.langchain.com/langsmith/agent-server-changelog"
+    },
+    {
+      "id": "2026-12-07-21",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "multi-run-eval",
+      "title": "Run each eval question *ten times*: a deployed enterprise RAG agent found 69% retrieval hit-rate in *any* run but only 51% in *every* run.",
+      "body": "An arXiv study of a production agentic RAG system (739 questions × 10 runs) traced where runs diverged: retrieval caused 44% of divergence, and just the *number of parallel searches* the agent chose at step one explained 20% of divergent pairs. Single-run evals hide this entirely.",
+      "quiz": {
+        "question": "Your agentic RAG passes 85% of a 200-question eval, run once per release. A customer reports 'it answered differently on retry'. Which change to the eval exposes the problem?",
+        "options": [
+          "Add a stricter correctness judge",
+          "Run each question N times and report pass@all alongside pass@any",
+          "Double the dataset to 400 questions",
+          "Lower the model's temperature to 0 during evals only"
+        ],
+        "answer": 1,
+        "explain": "The gap between pass@any and pass@all *is* the consistency problem; a single run can only produce one of them. A stricter judge or more questions measure a different axis. Setting temperature 0 only for evals hides the behaviour production will show — agents also diverge on tool-choice, not just sampling."
+      },
+      "source": "https://arxiv.org/abs/2611.31266"
+    },
+    {
+      "id": "2026-12-07-22",
+      "bucket": "next",
+      "type": "code",
+      "topic": "multi-run-eval",
+      "title": "`num_repetitions=` turns one experiment into a consistency measurement — group by example and read `min`, not `mean`.",
+      "body": "LangSmith's `evaluate` runs every example N times when you ask. `mean` of a boolean score is pass@any-ish; `min` across repetitions is the 'every run' number. The examples where they disagree are your flaky set — the cheapest list of non-determinism to debug.",
+      "why": "This is the multi-run practice from the paper, in five lines, on the dataset you already have.",
+      "code": {
+        "lang": "python",
+        "src": "from langsmith import evaluate\n\nres = evaluate(target, data='rag-regressions',\n               evaluators=[correct], num_repetitions=5)\n\ndf = res.to_pandas()\nby_ex = df.groupby('example_id')['feedback.correct'].agg(['mean', 'min'])\nflaky = by_ex[(by_ex['mean'] > 0) & (by_ex['min'] == 0)]   # sometimes right, sometimes not\nprint(len(flaky), 'flaky examples')"
+      },
+      "source": "https://arxiv.org/abs/2611.31266"
+    },
+    {
+      "id": "2026-12-07-23",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "ticketing-systems-agents",
+      "title": "'Agent creates, human does' is a *Store-backed queue*: a ticket is a document with a status, and the dashboard is a filtered search.",
+      "body": "You do not need Jira to try the pattern. The agent `put`s a ticket into `('tickets', team)` with `{'status': 'blocked', 'needs': 'approve email', 'thread_id': ...}`. A dashboard `search`es for `status == 'blocked'`; the human flips it to `done` and the agent's next run resumes the thread. The ticket outlives the run — which is the whole point.",
+      "why": "This is async HITL without holding an interrupt open for days. The interrupt is for seconds-to-hours; the ticket is for hours-to-weeks."
+    },
+    {
+      "id": "2026-12-07-24",
+      "bucket": "next",
+      "type": "code",
+      "topic": "tool-runtime",
+      "title": "`ToolRuntime` is the one injected parameter that gives a tool everything: `state`, `context`, `store`, and a stream writer.",
+      "body": "In langchain 1.x, annotate a tool parameter as `ToolRuntime` and the agent loop fills it — the model never sees it in the schema. `runtime.context` is the immutable per-run context, `runtime.store` the long-term memory, `runtime.state` the current graph state.",
+      "why": "Replaces the trio of `InjectedState`, `InjectedStore` and config digging with one typed object. The interview answer to 'how does a tool know who the user is?'",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.tools import tool, ToolRuntime\n\n@tool\ndef remember(fact: str, runtime: ToolRuntime) -> str:\n    \"\"\"Save a durable fact about the current user.\"\"\"\n    uid = runtime.context.user_id                 # fixed per run\n    runtime.store.put(('users', uid, 'facts'), fact[:40], {'text': fact})\n    runtime.stream_writer({'saved': fact[:40]})   # shows in stream_mode='custom'\n    return 'saved'"
+      }
+    },
+    {
+      "id": "2026-12-07-25",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "ticketing-systems-agents",
+      "title": "Harrison Chase (Dec 6): the hardest part of agent engineering is *communication* — and a ticketing system is the oldest fix for it.",
+      "body": "A ticket makes work explicit: scope, owner, done-ness. Point that at agents and it solves four problems at once — evals and specs (a closed ticket is a measurable outcome), async human-in-the-loop (the agent files a ticket for the approval it needs), long-horizon state (sub-tasks live outside the context window) and agent-to-agent handoffs.",
+      "why": "Quotable: 'If you want to automate something, create a ticket for it, and then close it when it is done.' Closed tickets are the ROI metric executives already understand.",
+      "source": "https://www.langchain.com/blog/unreasonable-effectiveness-of-ticketing-systems-for-agents"
+    },
+    {
+      "id": "2026-12-07-26",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "ticketing-systems-agents",
+      "title": "The 2×2: who *creates* the ticket × who *completes* it — each quadrant solves a different agent problem.",
+      "body": "Human→human is Jira. Human→agent is customer support: humans enumerate verifiable tasks, agents close them (evals and specs). Agent→human is the proactive agent that files approvals for its reps (async HITL). Agent→agent is a planner filing tickets for its sub-agents (long-horizon state).",
+      "why": "The post's own roadmap: start agent→human, let the agent learn from the first few human completions, then migrate quadrants to agent→agent.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "hh",
+            "label": "human→human: Jira"
+          },
+          {
+            "id": "ha",
+            "label": "human→agent: support queues (evals/specs)"
+          },
+          {
+            "id": "ah",
+            "label": "agent→human: approvals (async HITL)"
+          },
+          {
+            "id": "aa",
+            "label": "agent→agent: work breakdown (long-horizon)",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "hh",
+            "ha"
+          ],
+          [
+            "ha",
+            "ah"
+          ],
+          [
+            "ah",
+            "aa"
+          ]
+        ],
+        "caption": "creator × completer"
+      },
+      "source": "https://www.langchain.com/blog/unreasonable-effectiveness-of-ticketing-systems-for-agents"
+    },
+    {
+      "id": "2026-12-07-27",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "post-hoc-trace-eval",
+      "title": "Post-hoc eval (arXiv, Dec 3): your traces are already the dataset — Syllo-Eval scores enterprise agents with *zero* extra instrumentation.",
+      "body": "The paper surveys 93 open evaluation frameworks and finds most need invasive instrumentation and output model-centric metrics. Syllo-Eval instead pulls traces from the observability platform you already run, computes classic *and* business-oriented metrics, and attaches metadata to every score so an auditor can see why. On 800k-token retrieved contexts it recovered more gold documents than the strongest baseline.",
+      "why": "This is the 'traces → eval set' move you already do with `search_traces()`, made a first-class method. Auditability per score is the enterprise requirement most eval libraries skip.",
+      "source": "https://arxiv.org/abs/2612.05459"
+    },
+    {
+      "id": "2026-12-07-28",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "engine-path-divergence",
+      "title": "Engine's core move for a Goal: group similar requests, compare execution paths with *different outcomes*, and find where they diverge.",
+      "body": "Once the Goal's metric sits on traces, Engine can line up 'published' runs against 'not published' runs for the same kind of request, walk both trajectories and locate the step where they split — then read the code and traces around that step. Anomaly detectors (tool calls, latency, turns, tokens, dissatisfaction) feed candidates into the same comparison.",
+      "quiz": {
+        "question": "Goal: 'raise the share of generated drafts that get published'. The metric is already feedback on every trace. What is Engine's first analytical step?",
+        "options": [
+          "Retrain the model on published drafts",
+          "A/B test three new system prompts",
+          "Group similar requests and diff the execution paths of published vs unpublished runs",
+          "Flag the slowest 5% of traces for review"
+        ],
+        "answer": 2,
+        "explain": "The metric lets Engine label trajectories by outcome; comparing labelled paths is how it localises the cause to a step, a tool or a prompt branch instead of guessing. Retraining and prompt A/Bs are *fixes*, not diagnosis; slow traces are one anomaly signal among several, not the goal."
+      },
+      "source": "https://www.langchain.com/blog/goal-oriented-agent-improvement-langsmith-engine"
+    },
+    {
+      "id": "2026-12-07-29",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "engine-fix-validation",
+      "title": "Engine does not ship a fix on a hunch: the failing requests join the regression dataset *first*, then the fix is evaluated on the whole dataset.",
+      "body": "In the Content Studio example the revision requests that exposed the bug were added to the existing regression dataset. The candidate fix was then run against the full set with three checks: requested edits applied, unrelated content untouched, old cases still pass. Only then did the change go out.",
+      "why": "Same loop you would run by hand: capture the failure as an example, fix, compare experiments. Engine automates the loop — the dataset discipline is still yours.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "f",
+            "label": "failing requests"
+          },
+          {
+            "id": "d",
+            "label": "add to regression dataset"
+          },
+          {
+            "id": "c",
+            "label": "candidate fix"
+          },
+          {
+            "id": "e",
+            "label": "evaluate on full dataset"
+          },
+          {
+            "id": "s",
+            "label": "ship",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "f",
+            "d"
+          ],
+          [
+            "d",
+            "c"
+          ],
+          [
+            "c",
+            "e"
+          ],
+          [
+            "e",
+            "s"
+          ]
+        ],
+        "caption": "new failures become permanent tests before the fix lands"
+      },
+      "source": "https://www.langchain.com/blog/goal-oriented-agent-improvement-langsmith-engine"
+    },
+    {
+      "id": "2026-12-07-30",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "dependency-pinning",
+      "title": "`langsmith` shipped 0.16.4 → 0.16.8 between Dec 1 and Dec 4 — five patches in four days is the argument for a lockfile, not a `>=`.",
+      "body": "Fast-moving SDKs are good news until an unpinned CI job pulls a patch mid-week and your evaluator output changes shape. Pin a compatible range in `pyproject.toml`, commit the lockfile, and make CI install from the lock (`uv sync --locked`) so upgrades are a reviewed diff, not a surprise.",
+      "why": "Reproducible evals need reproducible dependencies. 'Which SDK version produced this experiment?' should be answerable from git.",
+      "code": {
+        "lang": "toml",
+        "src": "# pyproject.toml\n[project]\ndependencies = [\n  \"langsmith>=0.16.8,<0.17\",\n  \"langgraph>=1.2.25,<1.3\",\n  \"langchain-core>=1.9.0,<1.10\",\n]\n# commit uv.lock; CI runs:  uv sync --locked\n# upgrade on purpose:        uv lock --upgrade-package langsmith"
+      },
+      "source": "https://pypi.org/project/langsmith/"
+    }
+  ]
+}
