@@ -1,0 +1,624 @@
+{
+ "date": "2026-12-08",
+ "generated_by": "nightly-task",
+ "cards": [
+  {
+   "id": "2026-12-08-01",
+   "bucket": "reinforce",
+   "type": "concept",
+   "topic": "langchain-vs-langgraph",
+   "title": "Print the plan. A chain prints as a straight line; a graph prints with an arrow pointing *back* — that arrow is the agent.",
+   "body": "`chain.get_graph().print_ascii()` shows a line: prompt → model → parser. `graph.get_graph().print_ascii()` for a ReAct agent shows `model → tools → model`. LangChain gives you the straight line; LangGraph exists because the line needed a loop, and a loop needs state that survives each lap.",
+   "why": "Interview one-liner: 'LangGraph is LangChain plus a cycle, and everything else (checkpoints, interrupts, streaming per step) follows from the cycle.'"
+  },
+  {
+   "id": "2026-12-08-02",
+   "bucket": "reinforce",
+   "type": "diagram",
+   "topic": "agent-ladder",
+   "title": "One mental model for the whole ladder: each rung talks to the one below through a *contract* you can test.",
+   "body": "Prompt → chain: the contract is the template's input keys. Chain → agent: the contract is the tool schema (name, args, docstring). Agent → multi-agent: the contract is the handoff (what state crosses the boundary). When something breaks, find the contract that was violated — that tells you which rung to debug.",
+   "why": "This is the 'connect chains, agents, multi-agent' model in one picture: same system, three contract layers.",
+   "diagram": {
+    "direction": "col",
+    "nodes": [
+     {
+      "id": "p",
+      "label": "prompt",
+      "kind": "terminal"
+     },
+     {
+      "id": "c",
+      "label": "chain"
+     },
+     {
+      "id": "a",
+      "label": "agent"
+     },
+     {
+      "id": "m",
+      "label": "multi-agent",
+      "kind": "terminal"
+     }
+    ],
+    "edges": [
+     [
+      "p",
+      "c"
+     ],
+     [
+      "c",
+      "a"
+     ],
+     [
+      "a",
+      "m"
+     ]
+    ],
+    "caption": "p→c: input keys · c→a: tool schema · a→m: handoff state"
+   }
+  },
+  {
+   "id": "2026-12-08-03",
+   "bucket": "reinforce",
+   "type": "code",
+   "topic": "streaming-modes",
+   "title": "Pass a *list* to `stream_mode` and every chunk arrives as `(mode, data)` — one loop, two kinds of event.",
+   "body": "`stream_mode='updates'` alone yields dicts. `stream_mode=['updates', 'custom']` yields tuples so you can tell a node's state delta from a progress line your tool emitted with `get_stream_writer()`.",
+   "why": "Production UIs almost always need two lanes: 'what step are we on' and 'what is the tool doing'. One stream, tagged.",
+   "code": {
+    "lang": "python",
+    "src": "for mode, chunk in graph.stream(inputs, config,\n                               stream_mode=['updates', 'custom']):\n    if mode == 'updates':                     # {node_name: delta}\n        node, delta = next(iter(chunk.items()))\n        print(f'[{node}] wrote {list(delta or {})}')\n    else:                                     # whatever get_stream_writer() sent\n        print('progress:', chunk)"
+   }
+  },
+  {
+   "id": "2026-12-08-04",
+   "bucket": "reinforce",
+   "type": "quiz",
+   "topic": "checkpointing",
+   "title": "`checkpoint_id` in the config is a *cursor*: invoke with `None` and the graph resumes from that exact snapshot.",
+   "body": "`thread_id` picks the thread; `checkpoint_id` picks a point on it. You do not need `update_state` to replay — that is only for *changing* the past.",
+   "quiz": {
+    "question": "You want to re-run a graph from an earlier checkpoint, unchanged, to reproduce a flaky failure. Which call?",
+    "options": [
+     "`graph.invoke({}, {'configurable': {'thread_id': 't1'}})`",
+     "`graph.invoke(None, {'configurable': {'thread_id': 't1', 'checkpoint_id': cp}})`",
+     "`graph.update_state(cfg, {})` then `graph.invoke(None, cfg)`",
+     "Delete every checkpoint after `cp`, then invoke normally"
+    ],
+    "answer": 1,
+    "explain": "`checkpoint_id` selects the snapshot; `None` as input means 'continue from state' instead of 'start at START with new input'. Option 0 starts a fresh run from the latest state. Option 2 works but writes an extra, empty checkpoint first. Option 3 is not an API — checkpoints are immutable; the replay writes *new* checkpoints as a branch and the originals stay."
+   }
+  },
+  {
+   "id": "2026-12-08-05",
+   "bucket": "reinforce",
+   "type": "quiz",
+   "topic": "mlflow-builtin-scorers",
+   "title": "`mlflow.genai.evaluate` only calls your app if you hand it `predict_fn` — otherwise it grades what is already in `data`.",
+   "body": "Two shapes of eval run. Offline: `data` has inputs (+ expectations), `predict_fn` produces outputs now. Post-hoc: `data` is a DataFrame of traces or rows with an `outputs` column, and scorers read those directly.",
+   "quiz": {
+    "question": "`mlflow.genai.evaluate(data=df, scorers=[Correctness()])` — when does MLflow invoke your application?",
+    "options": [
+     "Always, once per row of `data`",
+     "Only when you pass `predict_fn`; otherwise it scores the outputs/traces already in `data`",
+     "Only when `data` has no `expectations` column",
+     "Never — `evaluate` only reads traces"
+    ],
+    "answer": 1,
+    "explain": "`predict_fn` is the switch. Without it, MLflow expects outputs (or full traces from `search_traces`) in `data` and just runs scorers — that is how yesterday's prod traces become today's eval set with zero re-execution. With it, every row is executed fresh, which is what you want for a prompt A/B."
+   }
+  },
+  {
+   "id": "2026-12-08-06",
+   "bucket": "reinforce",
+   "type": "concept",
+   "topic": "rag-chunking",
+   "title": "`chunk_size` is an *embedding-model* parameter, not a document parameter: past the model's max tokens, the tail is silently dropped.",
+   "body": "Most embedding models truncate input at a fixed token limit (512 for many open models, 8k for others). A 2,000-token chunk fed to a 512-token model is embedded as its first 512 tokens — the rest never influences retrieval. Pick `chunk_size` from the embedder first, then from the content.",
+   "why": "Classic silent failure: retrieval 'works' on the first paragraph of every chunk and misses facts in the second half. Check the model card before tuning the splitter."
+  },
+  {
+   "id": "2026-12-08-07",
+   "bucket": "reinforce",
+   "type": "quiz",
+   "topic": "hybrid-search",
+   "title": "BM25 scores are unbounded; cosine lives in [-1, 1]. Add them raw and BM25 always wins.",
+   "body": "Hybrid search fails quietly when the two scores are on different scales. The fix is to combine *ranks* (RRF) or to normalise each score list before weighting.",
+   "quiz": {
+    "question": "Your hybrid retriever sums `bm25_score + cosine_score`. Results look identical to BM25-only. Which fix addresses the cause?",
+    "options": [
+     "Multiply the BM25 score by 0.01",
+     "Drop BM25 and use dense retrieval only",
+     "Combine by rank with Reciprocal Rank Fusion instead of by raw score",
+     "Raise `k` on the dense retriever"
+    ],
+    "answer": 2,
+    "explain": "RRF scores each document by `1/(k + rank)` per retriever, so scale differences vanish. Scaling BM25 by a constant (option 0) is a guess that breaks on the next corpus. Dense-only loses the exact-token wins that justified hybrid search. More dense candidates do nothing while BM25 still dominates the sum."
+   }
+  },
+  {
+   "id": "2026-12-08-08",
+   "bucket": "reinforce",
+   "type": "code",
+   "topic": "memory-store",
+   "title": "Namespaces are tuples, so *prefix search* is your 'delete this user' button.",
+   "body": "`store.search(('u1',))` returns every item under any namespace that starts with `('u1',)` — prefs, facts, episodic memories — regardless of how deep you nested them. Pair it with `store.delete(ns, key)` and right-to-erasure is four lines.",
+   "why": "GDPR/DSAR requests are a production certainty. Designing namespaces user-first makes them cheap.",
+   "code": {
+    "lang": "python",
+    "src": "from langgraph.store.memory import InMemoryStore\nstore = InMemoryStore()\nstore.put(('u1', 'prefs'), 'tone', {'value': 'formal'})\nstore.put(('u1', 'facts'), 'city', {'value': 'Leeds'})\n\n# right-to-erasure: everything under the user prefix\nfor item in store.search(('u1',), limit=1000):\n    store.delete(item.namespace, item.key)\nassert store.search(('u1',)) == []"
+   }
+  },
+  {
+   "id": "2026-12-08-09",
+   "bucket": "reinforce",
+   "type": "code",
+   "topic": "structured-output",
+   "title": "Give the schema an *escape hatch* — `invoice: Invoice | None` — or the model will invent an invoice number for a lunch thank-you note.",
+   "body": "A required field is an instruction: 'there is always one'. Models obey it by hallucinating. An `Optional` payload plus a `reason` string lets the model say 'nothing here' and lets you log *why*.",
+   "why": "Extraction pipelines fail more often from confident nonsense than from parse errors. The schema is where you prevent it.",
+   "code": {
+    "lang": "python",
+    "src": "from pydantic import BaseModel\n\nclass Invoice(BaseModel):\n    number: str\n    total: float\n\nclass Extraction(BaseModel):\n    invoice: Invoice | None = None   # the escape hatch\n    reason: str = ''                 # why it is None\nextract = model.with_structured_output(Extraction)\nextract.invoke('Thanks for lunch yesterday!')\n# -> Extraction(invoice=None, reason='no invoice in the text')"
+   }
+  },
+  {
+   "id": "2026-12-08-10",
+   "bucket": "reinforce",
+   "type": "diagram",
+   "topic": "summarization-middleware",
+   "title": "Three ways to shrink a context window — trim, summarise, offload — and they are not interchangeable.",
+   "body": "Trimming *drops* old turns (lossy, free). Summarising *compresses* them (lossy, one LLM call). Offloading *moves* big payloads to the Store and leaves a pointer (lossless, needs a fetch tool). Most production agents use all three: offload tool blobs, summarise old turns, trim as the last resort.",
+   "why": "Interview question: 'context too big — what do you do?' The answer is a decision, not a single trick.",
+   "diagram": {
+    "direction": "row",
+    "nodes": [
+     {
+      "id": "g",
+      "label": "context grows",
+      "kind": "terminal"
+     },
+     {
+      "id": "t",
+      "label": "trim: drop"
+     },
+     {
+      "id": "s",
+      "label": "summarise: compress"
+     },
+     {
+      "id": "o",
+      "label": "offload: pointer"
+     },
+     {
+      "id": "m",
+      "label": "model",
+      "kind": "terminal"
+     }
+    ],
+    "edges": [
+     [
+      "g",
+      "t"
+     ],
+     [
+      "g",
+      "s"
+     ],
+     [
+      "g",
+      "o"
+     ],
+     [
+      "t",
+      "m"
+     ],
+     [
+      "s",
+      "m"
+     ],
+     [
+      "o",
+      "m"
+     ]
+    ],
+    "caption": "lossy & free · lossy & 1 LLM call · lossless & 1 fetch"
+   }
+  },
+  {
+   "id": "2026-12-08-11",
+   "bucket": "reinforce",
+   "type": "quiz",
+   "topic": "trajectory-evals",
+   "title": "`superset` is the match mode that tolerates *extra* tool calls — pick it when the reference is the minimum, not the only path.",
+   "body": "Trajectory match evaluators compare tool-call lists. `strict` wants the same calls in order; `unordered` the same calls in any order; `subset` lets the agent do *less*; `superset` lets it do *more*.",
+   "quiz": {
+    "question": "Reference trajectory: `[search, calc]`. The agent called `[search, lookup_price, calc]` and answered correctly. Which `trajectory_match_mode` passes?",
+    "options": [
+     "`strict`",
+     "`unordered`",
+     "`subset`",
+     "`superset`"
+    ],
+    "answer": 3,
+    "explain": "The agent's calls are a superset of the reference, so `superset` passes. `strict` fails on the extra call; `unordered` still requires the same *set*; `subset` would require the agent to call no more than the reference. Choose the mode from what the reference means: 'must at least do these' → superset; 'must do exactly these' → strict."
+   }
+  },
+  {
+   "id": "2026-12-08-12",
+   "bucket": "reinforce",
+   "type": "code",
+   "topic": "langsmith-pytest",
+   "title": "`t.log_feedback(key=..., score=...)` turns a pytest into a *scored* example — pass/fail is only the first metric.",
+   "body": "`@pytest.mark.langsmith` logs the test as an experiment row. Add `log_inputs`, `log_outputs` and one or more `log_feedback` calls and the same row carries numeric scores you can chart across commits.",
+   "why": "A binary assert cannot show 'got slightly worse'. A 0–1 score can — and that is what catches regressions before the assert flips.",
+   "code": {
+    "lang": "python",
+    "src": "import pytest\nfrom langsmith import testing as t\n\n@pytest.mark.langsmith\ndef test_cancel_after_14_days():\n    q = 'Can I cancel after 14 days?'\n    t.log_inputs({'question': q})\n    answer = app.invoke(q)\n    t.log_outputs({'answer': answer})\n    t.log_feedback(key='mentions_window', score=float('14' in answer))\n    assert 'no' in answer.lower()"
+   }
+  },
+  {
+   "id": "2026-12-08-13",
+   "bucket": "next",
+   "type": "quiz",
+   "topic": "thread-history-max-state-bytes",
+   "title": "Fewer snapshots than `limit`, no error — that is the byte budget talking, not a bug.",
+   "body": "`LANGGRAPH_THREAD_HISTORY_MAX_STATE_BYTES` truncates a history response by bytes, newest first. The SDK does not raise; it just hands you a short page.",
+   "quiz": {
+    "question": "`client.threads.get_history(tid, limit=20)` returns 3 snapshots and no error. The thread has 40 checkpoints, each with a large `documents` list. Most likely explanation?",
+    "options": [
+     "The server caps `limit` at 3 on the free tier",
+     "The byte budget was hit — the server stopped before the entry that would exceed it; page on with `before`",
+     "The checkpointer pruned the older 37 checkpoints",
+     "Your API key lacks permission to read old checkpoints"
+    ],
+    "answer": 1,
+    "explain": "Big state means few entries fit under the byte cap. The fix is either paging (`before=` the oldest returned checkpoint config) or shrinking state — offload `documents` to the Store and keep ids. Pruning and permissions would surface differently (empty or 403), and `limit` is a client request, not a tier."
+   }
+  },
+  {
+   "id": "2026-12-08-14",
+   "bucket": "next",
+   "type": "concept",
+   "topic": "thread-history-max-state-bytes",
+   "title": "A byte budget is *server-side truncation* — your client must page, and paging must use `before`, not `offset`.",
+   "body": "Offset paging breaks when the page size is decided by bytes: the server does not know how many rows it will fit until it fits them. `before=<last checkpoint config>` is stable because it anchors on the checkpoint, not a row number. Agent Server 0.20.0rc5 fixed `before` with a checkpoint config on both in-memory and Postgres runtimes.",
+   "why": "Same rule as cursor pagination in LangSmith: anchor on an id, never on a count, when the page size can change under you."
+  },
+  {
+   "id": "2026-12-08-15",
+   "bucket": "next",
+   "type": "code",
+   "topic": "tool-runtime",
+   "title": "`ToolRuntime` is injected by *type annotation* — the model's schema has one argument, your function has two.",
+   "body": "Annotate a parameter as `ToolRuntime` and LangChain fills it at call time with state, context, store and a stream writer. It never appears in the JSON schema the model sees, so the model cannot choose or corrupt it.",
+   "why": "Replaces the old trio of `InjectedState`, `InjectedStore` and `get_stream_writer()` with one typed object.",
+   "code": {
+    "lang": "python",
+    "src": "from langchain.tools import tool, ToolRuntime\n\n@tool\ndef fetch_report(report_id: str, runtime: ToolRuntime) -> str:\n    \"\"\"Fetch a report by id.\"\"\"\n    runtime.stream_writer({'status': f'fetching {report_id}'})\n    cached = runtime.store.get(('reports',), report_id)\n    if cached:\n        return cached.value['text']\n    text = download(report_id)\n    runtime.store.put(('reports',), report_id, {'text': text})\n    return text   # model-facing schema: {report_id: str} — nothing else"
+   }
+  },
+  {
+   "id": "2026-12-08-16",
+   "bucket": "next",
+   "type": "concept",
+   "topic": "tool-runtime",
+   "title": "Type `ToolRuntime[Ctx, State]` and `runtime.context.user_id` is checked by your editor, not discovered at 2 a.m.",
+   "body": "`ToolRuntime` is generic over your context dataclass and state schema. `runtime: ToolRuntime[TenantCtx, AgentState]` makes `runtime.context.tenant_id` and `runtime.state['messages']` typed, so a renamed field fails in CI instead of in a tool call.",
+   "why": "Agents fail late and expensively; moving a class of bugs from runtime to type-check time is the cheapest reliability win you will get this week."
+  },
+  {
+   "id": "2026-12-08-17",
+   "bucket": "next",
+   "type": "concept",
+   "topic": "post-hoc-trace-eval",
+   "title": "Post-hoc eval is only as good as what the trace *carries*: if a span logs 'ok', there is nothing to judge.",
+   "body": "Zero-instrumentation evaluation (Syllo-Eval and friends) reads inputs, tool calls, tool outputs and the final answer straight from traces. That works only if your spans record those fields in full — redacted or summarised spans produce confident, wrong scores.",
+   "why": "Audit your tracing before you buy a trace-based evaluator: can a human reconstruct what happened from the span tree alone?"
+  },
+  {
+   "id": "2026-12-08-18",
+   "bucket": "next",
+   "type": "diagram",
+   "topic": "post-hoc-trace-eval",
+   "title": "The post-hoc loop: trace → extract → judge → feedback on the same trace → dataset.",
+   "body": "No re-execution anywhere. The judge reads the trace, writes a score back as feedback on that trace, and the worst-scoring traces are promoted into the regression dataset. The dataset is the only artefact that leaves the loop.",
+   "why": "This is how you get a growing eval set from production without a labelling team.",
+   "diagram": {
+    "direction": "row",
+    "nodes": [
+     {
+      "id": "t",
+      "label": "prod trace",
+      "kind": "terminal"
+     },
+     {
+      "id": "x",
+      "label": "extract I/O + tools"
+     },
+     {
+      "id": "j",
+      "label": "LLM judge"
+     },
+     {
+      "id": "f",
+      "label": "feedback on trace"
+     },
+     {
+      "id": "d",
+      "label": "regression dataset",
+      "kind": "terminal"
+     }
+    ],
+    "edges": [
+     [
+      "t",
+      "x"
+     ],
+     [
+      "x",
+      "j"
+     ],
+     [
+      "j",
+      "f"
+     ],
+     [
+      "f",
+      "d"
+     ]
+    ],
+    "caption": "low scores → dataset; nothing is re-run"
+   }
+  },
+  {
+   "id": "2026-12-08-19",
+   "bucket": "next",
+   "type": "diagram",
+   "topic": "engine-path-divergence",
+   "title": "Path divergence in five boxes: group similar requests, split by outcome, align the paths, find the first fork.",
+   "body": "Engine does not read every trace. It clusters requests that *should* have behaved the same, splits each cluster by the goal metric, lines up the execution paths, and reports the earliest step where good and bad runs differ — that step is the hypothesis.",
+   "why": "Same algorithm you would use by hand with two traces side by side; Engine does it over thousands.",
+   "diagram": {
+    "direction": "row",
+    "nodes": [
+     {
+      "id": "r",
+      "label": "requests",
+      "kind": "terminal"
+     },
+     {
+      "id": "g",
+      "label": "cluster by similarity"
+     },
+     {
+      "id": "s",
+      "label": "split: good / bad"
+     },
+     {
+      "id": "a",
+      "label": "align paths"
+     },
+     {
+      "id": "d",
+      "label": "first divergence",
+      "kind": "terminal"
+     }
+    ],
+    "edges": [
+     [
+      "r",
+      "g"
+     ],
+     [
+      "g",
+      "s"
+     ],
+     [
+      "s",
+      "a"
+     ],
+     [
+      "a",
+      "d"
+     ]
+    ],
+    "caption": "the fork point becomes the investigation's hypothesis"
+   }
+  },
+  {
+   "id": "2026-12-08-20",
+   "bucket": "next",
+   "type": "concept",
+   "topic": "engine-fix-validation",
+   "title": "A fix that rescues 5 failing requests and breaks 3 passing ones is a *regression*, and Engine treats it as one.",
+   "body": "Validation is whole-dataset, never 'does the bad case pass now'. The failing requests join the dataset first, then the candidate fix runs against everything, and the score must improve overall. That asymmetry — fix locally, validate globally — is what stops prompt whack-a-mole.",
+   "why": "Copy the policy for your own prompt PRs: a change may not ship unless the full dataset score is ≥ baseline."
+  },
+  {
+   "id": "2026-12-08-21",
+   "bucket": "next",
+   "type": "code",
+   "topic": "dependency-pinning",
+   "title": "Ranges say what you *accept*; the lockfile says what you *run*. Commit the second one.",
+   "body": "`langchain-core` shipped 1.9.0 and 1.9.1 within two days this week and 1.9.0 changed message ids by default. A range in `pyproject.toml` is fine — as long as CI installs from a committed lock and upgrades are a deliberate PR.",
+   "why": "Every 'it works on my machine' with LangChain this year was an unpinned minor bump.",
+   "code": {
+    "lang": "toml",
+    "src": "# pyproject.toml — what you accept\n[project]\ndependencies = [\n  \"langchain-core>=1.9.1,<2\",\n  \"langgraph>=1.2.25,<2\",\n  \"langsmith>=0.16.8,<0.17\",\n]\n# uv.lock — what you run; committed\n# CI:       uv sync --locked          # fails if lock and pyproject disagree\n# upgrade:  uv lock --upgrade-package langchain-core   # on purpose, in a PR"
+   }
+  },
+  {
+   "id": "2026-12-08-22",
+   "bucket": "next",
+   "type": "quiz",
+   "topic": "dependency-pinning",
+   "title": "`~=1.8` still lets 1.9 in. Only a lockfile pins the *transitive* graph.",
+   "body": "Upper bounds stop majors, not minors. Hand-pinned `==` lines stop your direct deps, not the 80 packages underneath them. The lock is the only artefact that fixes the whole tree.",
+   "quiz": {
+    "question": "`langchain-core~=1.8` in `requirements.txt` pulled in 1.9.0 and broke snapshot tests. Which change prevents the whole *category* of surprise, not just this one?",
+    "options": [
+     "Change the spec to `langchain-core<2.0`",
+     "Pin `langchain-core==1.8.0`",
+     "Install from a committed lockfile in CI and upgrade via explicit PRs",
+     "Add `--no-deps` to `pip install`"
+    ],
+    "answer": 2,
+    "explain": "`~=1.8` means `>=1.8,<2` — 1.9 is allowed by design, and `<2.0` is the same thing. `==1.8.0` fixes this package and leaves `langsmith`, `pydantic`, `httpx`… free to move. `--no-deps` just breaks installs. A lockfile freezes every transitive version; upgrades become reviewable diffs."
+   }
+  },
+  {
+   "id": "2026-12-08-23",
+   "bucket": "next",
+   "type": "concept",
+   "topic": "multi-run-eval",
+   "title": "pass^k, not pass@k: a 85% single-run agent passes *all five* runs only 44% of the time (0.85⁵).",
+   "body": "pass@k asks 'did any of k attempts succeed' and flatters the agent. pass^k asks 'did every one of k attempts succeed' and is what a user who retries actually experiences. Report both; optimise the second.",
+   "why": "`num_repetitions=` gives you the runs. The exponent is the part people forget when they read 85% and ship."
+  },
+  {
+   "id": "2026-12-08-24",
+   "bucket": "next",
+   "type": "code",
+   "topic": "ticketing-systems-agents",
+   "title": "A ticket is a Store document with a `status`; the dashboard is `search(filter=)`. Twelve lines.",
+   "body": "Agent creates, human completes (or the reverse): both are a `put` with `created_by` and a later `put` that flips `status`. Filtering by `status` and `owner` is the queue view. No new infrastructure — the same Store that holds memories holds the work.",
+   "why": "Harrison's point from Saturday, made concrete: communication between agents and humans is a *data structure* problem first.",
+   "code": {
+    "lang": "python",
+    "src": "from uuid import uuid4\nNS = ('tickets',)\n\ndef create_ticket(store, title, owner, created_by='agent'):\n    tid = str(uuid4())\n    store.put(NS, tid, {'title': title, 'owner': owner,\n                        'status': 'open', 'created_by': created_by})\n    return tid\ndef queue(store, owner):            # the dashboard\n    return store.search(NS, filter={'status': 'open', 'owner': owner})\ndef close(store, tid, note):        # human (or agent) completes\n    store.put(NS, tid, {**store.get(NS, tid).value, 'status': 'done', 'note': note})"
+   }
+  },
+  {
+   "id": "2026-12-08-25",
+   "bucket": "fresh",
+   "type": "code",
+   "topic": "removemessage-id-equality",
+   "title": "langchain-core 1.9.1 (Dec 4): two `RemoveMessage`s with different targets compared *equal* — `list.remove()` deleted the wrong one.",
+   "body": "1.9.0 gave every message an auto id and made `__eq__` ignore auto-generated ids. For a `RemoveMessage` the id *is* the payload, so `RemoveMessage(id=a) == RemoveMessage(id=b)` was `True`. 1.9.1 compares target ids first.",
+   "why": "If you batch deletions in a pending list before writing to `messages`, upgrade — the bug deletes the wrong turn silently.",
+   "source": "https://github.com/langchain-ai/langchain/issues/42260",
+   "code": {
+    "lang": "python",
+    "src": "from langchain_core.messages import HumanMessage, RemoveMessage\n\na, b = HumanMessage('draft'), HumanMessage('old phone')   # auto ids (>=1.9.0)\npending = [RemoveMessage(id=a.id), RemoveMessage(id=b.id)]\npending.remove(RemoveMessage(id=b.id))\n\n# 1.9.0: pending == [RemoveMessage(id=b.id)]   <- removed a's command instead\n# 1.9.1: pending == [RemoveMessage(id=a.id)]   <- target ids compared first"
+   }
+  },
+  {
+   "id": "2026-12-08-26",
+   "bucket": "fresh",
+   "type": "code",
+   "topic": "stream-chunk-timeout",
+   "title": "`stream_chunk_timeout` (langchain-openai 1.8.7, langchain-anthropic 1.9.0 — Dec 4): a budget for *silence between chunks*, separate from the request timeout.",
+   "body": "`timeout` bounds the whole call — useless for a stream that hangs after 30 tokens. `stream_chunk_timeout` bounds the gap between consecutive chunks (and, since 1.8.7 on OpenAI, the wait before the first one), so a stalled stream fails fast instead of eating the full budget.",
+   "why": "Pairs with your stream-retry / model-fallback middleware: a stall now becomes an error those layers can act on.",
+   "source": "https://releasebot.io/updates/langchain-ai",
+   "code": {
+    "lang": "python",
+    "src": "from langchain_openai import ChatOpenAI\nfrom langchain_anthropic import ChatAnthropic\n\nllm = ChatOpenAI(model='gpt-5.3', timeout=120, stream_chunk_timeout=20)\n#   timeout               -> whole request budget (seconds)\n#   stream_chunk_timeout  -> max silence between two chunks\n\nclaude = ChatAnthropic(model='claude-sonnet-5-5', stream_chunk_timeout=20)"
+   }
+  },
+  {
+   "id": "2026-12-08-27",
+   "bucket": "fresh",
+   "type": "code",
+   "topic": "client-tool-search",
+   "title": "langchain 1.5.3.dev1 (Dec 4): `ToolSearchMiddleware` brings tool search to *any* model — BM25 over tool schemas, no provider feature needed.",
+   "body": "Mark tools `extras={'defer_loading': True}` (or list them in `searchable_tools`). The model gets one `tool_search` tool; hits are stored in private state and bound on the next model call, appended after the fixed tools so your prompt prefix stays cache-stable. `ProviderToolSearchMiddleware` remains for Anthropic/OpenAI native search.",
+   "why": "Dev pre-release — the API may shift — but the pattern is settled: tool retrieval is RAG over schemas, and it now works on open models.",
+   "source": "https://github.com/langchain-ai/langchain/pull/42055",
+   "code": {
+    "lang": "python",
+    "src": "from langchain.agents import create_agent\nfrom langchain.agents.middleware import ToolSearchMiddleware\nfrom langchain.tools import tool\n\n@tool(extras={'defer_loading': True})          # hidden until searched for\ndef get_vat_rate(country: str) -> float:\n    \"\"\"VAT rate for an ISO country code.\"\"\"\n    ...\n\nagent = create_agent(model, tools=[*core_tools, get_vat_rate, *rare_tools],\n                     middleware=[ToolSearchMiddleware()])   # BM25ToolRetriever default\n# custom retriever: any object with retrieve(query, tools, runtime)"
+   }
+  },
+  {
+   "id": "2026-12-08-28",
+   "bucket": "fresh",
+   "type": "diagram",
+   "topic": "run-status-stream-event",
+   "title": "Agent Server 0.20.0rc5 (Dec 4): a `run_status` event fires on the thread stream for *every* status change — `lifecycle` and `run_modes` modes.",
+   "body": "Until now a monitor inferred 'running' from the first `updates` chunk and 'done' from the stream closing. The new event names each transition explicitly, so a cron or dashboard can show pending → running → success/error/interrupted without parsing payloads.",
+   "why": "Your cron-stream monitor from last week just got a proper state machine to listen to.",
+   "source": "https://docs.langchain.com/langsmith/agent-server-changelog",
+   "diagram": {
+    "direction": "row",
+    "nodes": [
+     {
+      "id": "p",
+      "label": "pending",
+      "kind": "terminal"
+     },
+     {
+      "id": "r",
+      "label": "running"
+     },
+     {
+      "id": "s",
+      "label": "success",
+      "kind": "terminal"
+     },
+     {
+      "id": "e",
+      "label": "error",
+      "kind": "terminal"
+     },
+     {
+      "id": "i",
+      "label": "interrupted",
+      "kind": "terminal"
+     }
+    ],
+    "edges": [
+     [
+      "p",
+      "r"
+     ],
+     [
+      "r",
+      "s"
+     ],
+     [
+      "r",
+      "e"
+     ],
+     [
+      "r",
+      "i"
+     ]
+    ],
+    "caption": "each arrow = one `run_status` event on stream_mode=lifecycle"
+   }
+  },
+  {
+   "id": "2026-12-08-29",
+   "bucket": "fresh",
+   "type": "concept",
+   "topic": "stream-event-loss-signal",
+   "title": "Agent Server 0.19.3 (Dec 3): when Redis hits its memory limit, live subscribers keep streaming — and *reconnecting* clients are told which events could not be stored.",
+   "body": "Streams are fanned out through Redis. Under memory pressure the server now prefers the live subscriber over the replay buffer: it frees expired entries, keeps pushing to open connections, and marks the gap for anyone who resumes later. Your reconnect handler must treat 'gap' as a real state, not assume replay is complete.",
+   "why": "Stream reconnect without a gap signal is silent data loss. Now the gap is explicit — handle it (refetch thread state) instead of trusting the buffer.",
+   "source": "https://docs.langchain.com/langsmith/agent-server-changelog"
+  },
+  {
+   "id": "2026-12-08-30",
+   "bucket": "fresh",
+   "type": "quiz",
+   "topic": "message-snapshot-tests",
+   "title": "Default message ids (langchain-core 1.9.x) break snapshot tests — compare *ignoring ids*, do not regenerate the snapshots.",
+   "body": "Every `BaseMessage` now carries `id='lc_<uuid4>'`. A snapshot that embeds ids will differ on every run. langchain-core ships `messages_equal_ignoring_ids` for exactly this; stripping `id` before comparison does the same job.",
+   "source": "https://releasebot.io/updates/langchain-ai",
+   "quiz": {
+    "question": "After upgrading to langchain-core 1.9.x, 40 snapshot tests fail with diffs only in `id='lc_…'` fields. Cheapest *correct* fix?",
+    "options": [
+     "Pin `langchain-core==1.8.*` and move on",
+     "Regenerate the snapshots with `--snapshot-update`",
+     "Compare with ids ignored — `messages_equal_ignoring_ids` or strip `id` before asserting",
+     "Pass `id=None` to every message constructor in the tests"
+    ],
+    "answer": 2,
+    "explain": "Ids are random per run, so regenerated snapshots fail again tomorrow. Pinning defers the upgrade and forfeits the 1.9.1 fixes. Passing `id=None` is overridden by the default and litters tests. Comparing structure-without-ids is the semantic equality you always meant — that is why the helper was added alongside the change."
+   }
+  }
+ ]
+}
