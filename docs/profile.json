@@ -1,6 +1,6 @@
 {
   "learner": "Parth",
-  "updated": "2026-12-08",
+  "updated": "2026-12-09",
   "goal": "AI engineer: LangChain, LangGraph, RAG, agentic systems, MLflow, observability and evals",
   "known": [
     "langchain-vs-langgraph",
@@ -165,19 +165,31 @@
     "post-hoc-trace-eval",
     "engine-path-divergence",
     "engine-fix-validation",
-    "dependency-pinning"
-  ],
-  "struggled_with": [
-    "langchain-vs-langgraph (initially felt too abstract — needs concrete analogies)",
-    "connecting chains, agents, multi-agent into one mental model"
-  ],
-  "next": [
+    "dependency-pinning",
     "removemessage-id-equality",
     "stream-chunk-timeout",
     "client-tool-search",
     "run-status-stream-event",
     "stream-event-loss-signal",
     "message-snapshot-tests"
+  ],
+  "struggled_with": [
+    "langchain-vs-langgraph (initially felt too abstract \u2014 needs concrete analogies)",
+    "connecting chains, agents, multi-agent into one mental model"
+  ],
+  "next": [
+    "cron-idempotent-create",
+    "mustache-double-brace",
+    "mcp-tool-split",
+    "evaluator-version-pinning",
+    "rule-actions-webhook",
+    "dataset-clone-retries",
+    "langsmith-replay",
+    "experiments-run-cli",
+    "mcp-proxy-tracing",
+    "ainvoke-cancel-run-end",
+    "openai-strict-unset",
+    "mcp-destructive-confirm"
   ],
   "stack": [
     "LangChain",

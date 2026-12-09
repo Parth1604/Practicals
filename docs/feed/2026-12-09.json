@@ -1,0 +1,562 @@
+{
+  "date": "2026-12-09",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-12-09-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "Parallelism tells them apart too: a chain parallelises with `RunnableParallel`; a graph parallelises with *two edges leaving one node*.",
+      "body": "In LCEL you declare `{'a': chain_a, 'b': chain_b}` and both run concurrently inside one Runnable call — the shape is fixed in code. In LangGraph you add `graph.add_edge('start', 'a')` and `graph.add_edge('start', 'b')`; the runtime runs `a` and `b` in the same super-step and a reducer merges what they write. Same idea, but the graph version is checkpointed per step and can be joined by a node that decides what to do next.",
+      "why": "Interview framing: 'chains compose Runnables; graphs schedule nodes.' Parallelism is the clearest example — one is a data-structure, the other a scheduler."
+    },
+    {
+      "id": "2026-12-09-02",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "agent-ladder",
+      "title": "The stub-LLM test: replace the model with a fixed string and watch where each rung breaks — that is how they connect.",
+      "body": "A **chain** still finishes (bad output, but the pipeline ran). A single **agent** stalls on the first step, because the stub never emits a tool call. A **multi-agent** system stalls at the *handoff*, because the supervisor never routes. Each rung adds one thing the LLM is now responsible for: content → control flow → delegation.",
+      "why": "Directly answers 'how do chains, agents and multi-agent fit together': they are the same pipeline with the model promoted one level of responsibility each time."
+    },
+    {
+      "id": "2026-12-09-03",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "send-fanout",
+      "title": "Give each `Send` its *own* state class — the worker never sees the parent's keys, so the parent schema stays clean.",
+      "body": "`Send(node, arg)` passes `arg` as the worker's whole input. If the worker is typed with a small `WorkerState`, the parent's `documents` list is not copied into every fan-out branch; only the one chunk is. The joiner reads the reduced key back in the parent.",
+      "why": "Keeps 1,000 workers from each carrying a 2 MB parent state through the checkpointer.",
+      "code": {
+        "lang": "python",
+        "src": "class WorkerState(TypedDict):\n    chunk: str\n\nclass State(TypedDict):\n    chunks: list[str]\n    summaries: Annotated[list[str], operator.add]\n\ndef fan_out(state: State):\n    return [Send(\"summarise\", {\"chunk\": c}) for c in state[\"chunks\"]]\n\ndef summarise(state: WorkerState):          # sees only its chunk\n    return {\"summaries\": [llm.invoke(state[\"chunk\"]).content]}"
+      }
+    },
+    {
+      "id": "2026-12-09-04",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "subgraphs",
+      "title": "A compiled subgraph *inherits* the parent's checkpointer and `thread_id` — its state is a nested checkpoint, not a separate thread.",
+      "body": "Add a compiled subgraph as a node and you do not pass it a checkpointer; the parent's propagates. `graph.get_state(config, subgraphs=True)` shows the nested snapshot. Giving the subgraph `checkpointer=True` keeps its own history across calls on the same thread.",
+      "quiz": {
+        "question": "You wrapped a research agent as a subgraph node. After an `interrupt()` inside it, `parent.get_state(cfg).values` does not show the subgraph's `messages`. Why, and where are they?",
+        "options": [
+          "The subgraph has no checkpointer, so its state was discarded",
+          "Subgraph state lives in a nested checkpoint — read it with `get_state(cfg, subgraphs=True)` or via `tasks[i].state`",
+          "Subgraphs cannot be interrupted; the parent swallowed the interrupt",
+          "You must give the subgraph a different `thread_id`"
+        ],
+        "answer": 1,
+        "explain": "The parent's checkpointer is shared, but the subgraph's state is its *own* schema stored under the parent's task. `subgraphs=True` expands it. Option 0 is wrong because the interrupt survived — that already proves the state was saved. Option 2 is false (interrupts propagate). Option 3 would break resumption entirely."
+      }
+    },
+    {
+      "id": "2026-12-09-05",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "model-fallback-middleware",
+      "title": "`ModelFallbackMiddleware` is `with_fallbacks()` for an *agent*: the model call retries on the next model, the tool loop never notices.",
+      "body": "Pass the primary model to `create_agent` and the fallbacks to the middleware. On a provider error the middleware swaps models for that one call and continues the same turn; tools, state and the system prompt are untouched.",
+      "why": "Cheapest availability win in production: one line, and a provider outage becomes a latency blip instead of a 500.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.agents import create_agent\nfrom langchain.agents.middleware import ModelFallbackMiddleware\n\nagent = create_agent(\n    model=\"openai:gpt-4.1-mini\",\n    tools=[search],\n    middleware=[ModelFallbackMiddleware(\n        \"anthropic:claude-haiku-4-5\",       # tried first on failure\n        \"google_genai:gemini-2.5-flash\",    # then this\n    )],\n)"
+      }
+    },
+    {
+      "id": "2026-12-09-06",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "prompt-versioning",
+      "title": "Put the prompt's *commit hash* in run metadata — 'which prompt wrote this?' becomes a trace filter, not an archaeology project.",
+      "body": "`client.pull_prompt('support-agent:prod')` returns a prompt whose manifest carries a commit hash. Write it into `config['metadata']['prompt_commit']` on every run. A week later, when quality dips, you filter traces by commit and see exactly when the regression started.",
+      "why": "The same discipline as logging a model version with every prediction — prompts are deployable artefacts too."
+    },
+    {
+      "id": "2026-12-09-07",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "hitl-middleware",
+      "title": "`interrupt_on` is a per-tool map: `True` pauses with all decisions allowed; a dict narrows them to `approve`, `edit` or `reject`.",
+      "body": "`HumanInTheLoopMiddleware(interrupt_on={'send_email': True, 'search': False})` pauses only before `send_email`. Pass `{'allowed_decisions': ['approve', 'reject']}` instead of `True` to forbid editing the arguments.",
+      "quiz": {
+        "question": "You want humans to approve or reject `refund()` but never rewrite its amount, and `lookup()` should run freely. Which config?",
+        "options": [
+          "`interrupt_on={'refund': True, 'lookup': True}`",
+          "`interrupt_on={'refund': {'allowed_decisions': ['approve', 'reject']}, 'lookup': False}`",
+          "`interrupt_on={'refund': 'approve'}`",
+          "`interrupt_on={'lookup': {'allowed_decisions': ['approve']}}`"
+        ],
+        "answer": 1,
+        "explain": "A dict value restricts the decisions; `False` (or omitting the tool) lets it run. Option 0 pauses on both tools and allows `edit`, which is exactly the hole you wanted closed. Option 2 is not a valid value. Option 3 gates the wrong tool and leaves `refund` unguarded."
+      }
+    },
+    {
+      "id": "2026-12-09-08",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "tool-retry-middleware",
+      "title": "`ToolRetryMiddleware` retries *inside* the tool node — the model never sees the first two timeouts.",
+      "body": "Retrying in the model loop costs an LLM call per attempt and pollutes the history with error `ToolMessage`s. The middleware retries the tool call itself with backoff and only surfaces the final failure.",
+      "why": "Tool flakiness is the top cause of 'the agent gave up' — fix it below the model, where retries are free.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.agents.middleware import ToolRetryMiddleware\n\nagent = create_agent(\n    model=\"openai:gpt-4.1-mini\",\n    tools=[fetch_price],\n    middleware=[ToolRetryMiddleware(\n        max_retries=3,\n        backoff_factor=2.0,                 # 1s, 2s, 4s\n        retry_on=(TimeoutError, ConnectionError),\n    )],\n)"
+      }
+    },
+    {
+      "id": "2026-12-09-09",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "eval-datasets-in-ci",
+      "title": "An eval gate is a merge check: run the dataset on the PR, compare to the baseline experiment, block on regression.",
+      "body": "The PR triggers `evaluate()` against the golden dataset. Scores are compared to the `main` baseline experiment — not to an absolute threshold, which drifts as the dataset grows. A drop beyond tolerance fails the check.",
+      "why": "Interviewers ask 'how do you stop a prompt change from regressing prod?' This picture is the answer.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "pr",
+            "label": "PR",
+            "kind": "terminal"
+          },
+          {
+            "id": "ev",
+            "label": "evaluate()"
+          },
+          {
+            "id": "cmp",
+            "label": "compare to baseline"
+          },
+          {
+            "id": "ok",
+            "label": "merge",
+            "kind": "terminal"
+          },
+          {
+            "id": "no",
+            "label": "block",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "pr",
+            "ev"
+          ],
+          [
+            "ev",
+            "cmp"
+          ],
+          [
+            "cmp",
+            "ok"
+          ],
+          [
+            "cmp",
+            "no"
+          ]
+        ],
+        "caption": "baseline = last experiment on main · tolerance, not threshold"
+      }
+    },
+    {
+      "id": "2026-12-09-10",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "interrupt",
+      "title": "On resume the node re-runs *from its first line* — any side effect before `interrupt()` happens twice.",
+      "body": "`interrupt()` does not freeze the Python frame. The run stops, the checkpoint is saved, and on `Command(resume=...)` the node function is called again; `interrupt()` now returns the resume value instead of pausing. So an email sent *before* the interrupt call is sent again.",
+      "why": "Rule: interrupt first, act second. Put the human question at the top of the node, the side effect after it."
+    },
+    {
+      "id": "2026-12-09-11",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "durability-modes",
+      "title": "Pick `durability` by *what you cannot afford to repeat*: a node with a non-idempotent side effect needs `'sync'`.",
+      "body": "`'exit'` writes one checkpoint at the end, `'async'` writes while the next step runs, `'sync'` writes before the next step starts. The slower modes are insurance against replaying a step after a crash.",
+      "quiz": {
+        "question": "A graph has a `charge_card` node followed by `send_receipt`. The process can be killed at any time. Which `durability` for `graph.invoke(..., durability=?)`?",
+        "options": [
+          "`'exit'` — fastest, checkpoints are only needed at the end",
+          "`'async'` — the checkpoint is written in the background, good enough",
+          "`'sync'` — the checkpoint after `charge_card` is on disk before `send_receipt` starts, so a crash cannot replay the charge",
+          "Durability does not affect replay; use `recursion_limit` instead"
+        ],
+        "answer": 2,
+        "explain": "With `'async'`, a crash during `send_receipt` can land before the `charge_card` checkpoint flushed — on resume the card is charged again. `'sync'` trades latency for exactly-once semantics on the step that matters. `'exit'` loses everything between START and the crash. Option 3 confuses recursion with durability."
+      }
+    },
+    {
+      "id": "2026-12-09-12",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "lcel",
+      "title": "`.with_retry()` on a single step retries *that step*; `.with_retry()` on the chain re-runs the whole pipeline.",
+      "body": "Attach retry to the Runnable that actually fails — the model call — not to the outer chain. Retrying the whole chain re-runs the retriever and the prompt formatting for every attempt, and makes the trace three times deeper.",
+      "why": "Same lesson as 'retry a graph and you re-run one node', one level down: scope the retry to the failing unit.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_core.runnables import RunnablePassthrough\n\nmodel = ChatOpenAI(model=\"gpt-4.1-mini\").with_retry(\n    stop_after_attempt=3,\n    retry_if_exception_type=(TimeoutError,),\n)\nchain = (\n    {\"context\": retriever, \"question\": RunnablePassthrough()}\n    | prompt\n    | model          # only this step retries\n    | StrOutputParser()\n)"
+      }
+    },
+    {
+      "id": "2026-12-09-13",
+      "bucket": "next",
+      "type": "code",
+      "topic": "removemessage-id-equality",
+      "title": "Delete messages by *returning* `RemoveMessage(id=...)` — let `add_messages` do the removal, never `list.remove()` on state.",
+      "body": "The 1.9.1 fix (two `RemoveMessage`s with different ids compared equal) only bit code that mutated the list by hand. The reducer path matches on `id` explicitly, so it was always correct.",
+      "why": "State is immutable per step by design; returning a delta is the API, mutating `state['messages']` is the bug waiting for the next release.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_core.messages import RemoveMessage\n\ndef drop_tool_noise(state: State):\n    victims = [m for m in state[\"messages\"] if m.type == \"tool\"][:-2]\n    # return a delta; add_messages removes by id\n    return {\"messages\": [RemoveMessage(id=m.id) for m in victims]}"
+      }
+    },
+    {
+      "id": "2026-12-09-14",
+      "bucket": "next",
+      "type": "code",
+      "topic": "stream-chunk-timeout",
+      "title": "Two clocks on one request: `timeout` bounds the whole call, `stream_chunk_timeout` bounds the *silence between chunks*.",
+      "body": "A streaming call that produces its first token in 2 s and then hangs would wait for the full `timeout` to expire. `stream_chunk_timeout` raises as soon as no chunk arrives within the budget — and since 1.8.7 it also bounds the wait for the stream to *open*.",
+      "why": "Production UIs die on the second failure mode: a spinner that never ends. The chunk clock is the one that catches it.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_openai import ChatOpenAI\nfrom langchain_anthropic import ChatAnthropic\n\nfast = ChatOpenAI(model=\"gpt-4.1-mini\",\n                  timeout=120,               # whole request\n                  stream_chunk_timeout=10)   # max gap between chunks\nalt = ChatAnthropic(model=\"claude-haiku-4-5\",\n                    stream_chunk_timeout=10)\nfor chunk in fast.stream(\"Summarise this\"):   # raises on a 10 s stall\n    ..."
+      }
+    },
+    {
+      "id": "2026-12-09-15",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "client-tool-search",
+      "title": "`ToolSearchMiddleware` has four modes, and the difference is *who* runs the search: the provider (native), the middleware (automatic), or the model (search-only, dispatch).",
+      "body": "Native delegates to a provider's built-in tool search. Automatic retrieves relevant tools per turn before the model call. Search-only exposes a `search_tools` tool so the model asks. Dispatch adds a single `call_tool(name, args)` so the model never sees the full schema list at all.",
+      "why": "Pick by model: a weak model gets automatic; a strong model with 200 tools gets search-only or dispatch so it decides when to look."
+    },
+    {
+      "id": "2026-12-09-16",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "run-status-stream-event",
+      "title": "A run's life in five states — `run_status` events narrate the transitions, so a queued follow-up is visible before it starts.",
+      "body": "Previously the stream went quiet between enqueue and start. Now every status change emits an event on the thread stream (`lifecycle` / `run_modes` modes), including `pending` → `running`, so the UI can show 'queued behind another run' instead of nothing.",
+      "why": "Double-texting UX depends on this: the user needs to see their second message is waiting, not lost.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "p",
+            "label": "pending",
+            "kind": "terminal"
+          },
+          {
+            "id": "r",
+            "label": "running"
+          },
+          {
+            "id": "s",
+            "label": "success",
+            "kind": "terminal"
+          },
+          {
+            "id": "e",
+            "label": "error",
+            "kind": "terminal"
+          },
+          {
+            "id": "i",
+            "label": "interrupted",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "p",
+            "r"
+          ],
+          [
+            "r",
+            "s"
+          ],
+          [
+            "r",
+            "e"
+          ],
+          [
+            "r",
+            "i"
+          ]
+        ],
+        "caption": "each arrow = one run_status event on the thread stream"
+      }
+    },
+    {
+      "id": "2026-12-09-17",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "stream-event-loss-signal",
+      "title": "When Redis drops events, the *reconnecting* client is told — and the right response is to re-read state, not to replay.",
+      "body": "Live subscribers keep streaming. A client that reconnects with a last-event-id gets a signal that some events could not be stored. Those events are gone; the thread's checkpoint is not.",
+      "quiz": {
+        "question": "Your SSE client reconnects after a blip and receives the 'events could not be stored' signal. What should it do?",
+        "options": [
+          "Retry the reconnect with an earlier `last-event-id` until the gap is filled",
+          "Fetch `threads.get_state(thread_id)` to rebuild the UI, then keep consuming new events",
+          "Cancel the run and start it again from the user's last message",
+          "Ignore it — the next `values` event will contain everything"
+        ],
+        "answer": 1,
+        "explain": "The lost events are not recoverable from Redis; the checkpointer still has the authoritative state, so one `get_state` closes the gap. Option 0 loops forever. Option 2 throws away a run that is fine. Option 3 is only true if you stream `values` — in `updates` or `messages` mode the gap is real."
+      }
+    },
+    {
+      "id": "2026-12-09-18",
+      "bucket": "next",
+      "type": "code",
+      "topic": "message-snapshot-tests",
+      "title": "Snapshot *shape*, not identity: strip `id` before comparing and the default-ids change is invisible to your tests.",
+      "body": "A helper that dumps messages without `id` (and without `response_metadata`, which carries timestamps) gives stable fixtures across langchain-core upgrades.",
+      "why": "Regenerating snapshots hides real regressions; normalising them does not.",
+      "code": {
+        "lang": "python",
+        "src": "def shape(msgs):\n    return [m.model_dump(exclude={\"id\", \"response_metadata\"})\n            for m in msgs]\n\ndef test_agent_turn(snapshot):\n    out = agent.invoke({\"messages\": [HumanMessage(\"hi\")]})\n    assert shape(out[\"messages\"]) == snapshot"
+      }
+    },
+    {
+      "id": "2026-12-09-19",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "cron-idempotent-create",
+      "title": "Cron creation got an idempotency key: send `cron_id` plus `if_exists='do_nothing'` and a redeploy cannot schedule the same job twice.",
+      "body": "Without a key, every deploy script that creates the nightly cron adds another nightly cron. With `cron_id` the server treats the second call as the first; `if_exists='raise'` turns it into a loud failure instead. The TypeScript runtime mirrors it with `key` + `ifExists` on `runtime.schedules.create`.",
+      "why": "Same pattern as `--if-not-exists` on the CLI: make the create call safe to run on every pipeline execution."
+    },
+    {
+      "id": "2026-12-09-20",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "mustache-double-brace",
+      "title": "A mustache prompt with `{name}` now returns 422 — the single-brace variable was silently *never* reaching the judge.",
+      "body": "Mustache interpolates `{{name}}`; `{name}` is literal text. Before this change an LLM-as-judge prompt with a typo graded an empty slot and produced confident scores. Now the API refuses it.",
+      "quiz": {
+        "question": "Your evaluator prompt `Grade this answer: {answer}` starts returning HTTP 422 after the change. What was actually happening before?",
+        "options": [
+          "The judge received the answer but scored it inconsistently",
+          "The judge received the literal text `{answer}` — it never saw the real output and every score was noise",
+          "The prompt worked; 422 is a rate-limit response",
+          "Mustache templates are no longer supported"
+        ],
+        "answer": 1,
+        "explain": "Single braces are not a mustache variable, so the judge graded a placeholder. Fix: `{{answer}}`, or set `template_format='f-string'`. The 422 is doing you a favour — it is the only reason you found out."
+      }
+    },
+    {
+      "id": "2026-12-09-21",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "mcp-tool-split",
+      "title": "One `sandbox_control` tool with an `action` argument became `create_sandbox`, `stop_sandbox`, `capture_sandbox_snapshot` — and each rejects undeclared arguments.",
+      "body": "A single tool with a mode switch forces the model to guess which arguments apply; the schema cannot say 'only when action=stop'. Splitting gives each operation a tight schema and lets policies (gateway, OIDC claims) target one operation. Rejecting unknown arguments stops the model inventing fields.",
+      "why": "Your own tools: if a `@tool` has an `action: Literal[...]` parameter, that is the smell this change fixed."
+    },
+    {
+      "id": "2026-12-09-22",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "evaluator-version-pinning",
+      "title": "Evaluator scores now carry the exact evaluator version — a Hub-backed judge resolves to a *commit*, so last month's 0.8 and today's 0.8 are comparable only if the commit matches.",
+      "body": "An LLM judge is a prompt plus a model; change either and the scale moves. With the version on every score you can split a feedback timeline at the commit boundary instead of wondering why 'quality' jumped on a Tuesday.",
+      "why": "Same rule as prompt versioning, applied to the grader: never compare scores across judge versions without re-running the baseline."
+    },
+    {
+      "id": "2026-12-09-23",
+      "bucket": "next",
+      "type": "code",
+      "topic": "rule-actions-webhook",
+      "title": "Webhook payloads from rules now include `rule_actions` — each action's target and outcome — so your handler can tell 'queued for review' from 'added to dataset'.",
+      "body": "A rule can do several things at once. Before, the webhook told you the rule fired; now it tells you what each action did, including failures.",
+      "code": {
+        "lang": "python",
+        "src": "@app.post(\"/langsmith-hook\")\nasync def hook(payload: dict):\n    for action in payload.get(\"rule_actions\", []):\n        target, outcome = action[\"target\"], action[\"outcome\"]\n        if outcome != \"success\":\n            alert(f\"rule action failed: {target} -> {outcome}\")\n        elif target == \"dataset\":\n            bump_metric(\"golden_examples_added\")\n    return {\"ok\": True}"
+      }
+    },
+    {
+      "id": "2026-12-09-24",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "dataset-clone-retries",
+      "title": "Dataset clone now makes *one* attempt by default — a retried clone after a 5xx used to copy every example twice.",
+      "body": "Clone is not idempotent: the first attempt may have succeeded server-side before the timeout. Retries are now opt-in per call (`WithMaxRetries` in Go, `maxRetries` in Java) so you choose to accept duplicates knowingly.",
+      "why": "General rule: never auto-retry a non-idempotent write; make the caller opt in.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "c",
+            "label": "clone",
+            "kind": "terminal"
+          },
+          {
+            "id": "t",
+            "label": "timeout"
+          },
+          {
+            "id": "r",
+            "label": "retry"
+          },
+          {
+            "id": "d",
+            "label": "2× examples",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "c",
+            "t"
+          ],
+          [
+            "t",
+            "r"
+          ],
+          [
+            "r",
+            "d"
+          ]
+        ],
+        "caption": "old default · now retries are opt-in"
+      }
+    },
+    {
+      "id": "2026-12-09-25",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "langsmith-replay",
+      "title": "`langsmith replay` (Dec 2026): re-run your app on the failed traces behind an Engine finding and get a verdict per case — `fixed`, `still_failing`, `fails_differently`, `timed_out`, `skipped`.",
+      "body": "The regression set is the finding's own failing traces, so you validate the fix on exactly the requests that broke. `--dry-run` lists the cases without running them. `fails_differently` is the one to read closely: the fix moved the failure instead of removing it.",
+      "why": "Closes the Engine loop from investigate → fix → replay without building a dataset by hand.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "f",
+            "label": "finding",
+            "kind": "terminal"
+          },
+          {
+            "id": "r",
+            "label": "replay"
+          },
+          {
+            "id": "a",
+            "label": "fixed",
+            "kind": "terminal"
+          },
+          {
+            "id": "b",
+            "label": "still_failing",
+            "kind": "terminal"
+          },
+          {
+            "id": "c",
+            "label": "fails_differently",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "f",
+            "r"
+          ],
+          [
+            "r",
+            "a"
+          ],
+          [
+            "r",
+            "b"
+          ],
+          [
+            "r",
+            "c"
+          ]
+        ],
+        "caption": "also: timed_out, skipped · --dry-run lists cases"
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-09-26",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "experiments-run-cli",
+      "title": "`langsmith experiments run` (Dec 2026): your app is any command that reads one example's inputs on stdin and prints JSON — the CLI records the experiment and runs the dataset's evaluators.",
+      "body": "No SDK call in your code. Each example's inputs arrive as JSON on stdin; whatever JSON the command prints becomes that run's outputs. Evaluators attached to the dataset score it after the command exits.",
+      "why": "A language-agnostic eval contract: the same experiment for a Python agent, a Go service, or a shell script.",
+      "code": {
+        "lang": "python",
+        "src": "# app.py — the contract the CLI expects\nimport json, sys\ninputs = json.load(sys.stdin)                 # one example's inputs\nresult = agent.invoke({\"messages\": [(\"user\", inputs[\"question\"])]})\nprint(json.dumps({\"answer\": result[\"messages\"][-1].content}))"
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-09-27",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "mcp-proxy-tracing",
+      "title": "`configure_mcp()` (Dec 2026): one call traces every MCP client *and* server in the process; `distributed_tracing=True` nests server runs under the client that called them.",
+      "body": "No wrapping per client. Each `tools/call` becomes a `tool` run. For servers you cannot edit, the experimental `langsmith mcp proxy` sits in front of the server command (or `--url` for a remote one) and records arguments, result and errors.",
+      "why": "MCP tool calls used to be the blind spot in a trace — the agent said 'called tool X' and the span ended there.",
+      "code": {
+        "lang": "python",
+        "src": "from langsmith import configure_mcp\nconfigure_mcp(distributed_tracing=True)   # before creating MCP clients\n\n# shell, for a server you do not own:\n#   langsmith mcp proxy -- npx some-mcp-server\n#   langsmith mcp proxy --url https://mcp.example.com/mcp"
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-09-28",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "ainvoke-cancel-run-end",
+      "title": "langchain-core 1.9.2 (Dec 7): cancelling an `ainvoke` now *ends* the chat-model run — before, the trace kept an open span forever.",
+      "body": "`asyncio` cancellation unwinds the coroutine without the normal error path, so the tracer's `on_llm_end` / `on_llm_error` never fired. The run sat 'running' in LangSmith and skewed latency charts. The fix closes it with the cancelled status.",
+      "why": "If your p99 latency dashboard had a cluster of multi-hour runs, this was probably them.",
+      "source": "https://releasebot.io/updates/langchain-ai"
+    },
+    {
+      "id": "2026-12-09-29",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "openai-strict-unset",
+      "title": "langchain-openai 1.8.8 (Dec 7): on the Responses API, tools with `strict` unset are now sent as `strict: false` — unset no longer *means* strict.",
+      "body": "OpenAI's strict mode requires every property to be required and `additionalProperties: false`. A tool with an optional argument is not strict-compatible, and treating 'unset' as strict rejected it.",
+      "quiz": {
+        "question": "After moving to the Responses API, a tool with an optional `limit: int | None` argument started failing with a schema error. What was the root cause?",
+        "options": [
+          "Optional arguments are not supported on the Responses API",
+          "`strict` was unset and was being sent as strict mode, whose schema rules forbid optional properties",
+          "The docstring was missing a description for `limit`",
+          "Pydantic v2 schemas are incompatible with OpenAI tools"
+        ],
+        "answer": 1,
+        "explain": "Strict mode needs all-required properties; an optional field breaks that. The fix sends `strict: false` when you did not ask for strict. If you *want* strict (guaranteed schema-valid calls), set it explicitly and make the arguments required — strict is a trade, not a default."
+      },
+      "source": "https://releasebot.io/updates/langchain-ai"
+    },
+    {
+      "id": "2026-12-09-30",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "mcp-destructive-confirm",
+      "title": "LangSmith's hosted MCP (Dec 2026): destructive tools like `delete_agent` refuse without `confirm: true` — and tell the agent to ask you first.",
+      "body": "The confirmation is a *parameter*, not a UI dialog, so it works for a headless agent too: the first call is refused with an instruction to confirm, the agent surfaces the question, and only a second call with `confirm: true` runs. The same pattern now guards Sandbox and Agent deletes.",
+      "why": "A tool-level HITL you can copy: make the irreversible path require an explicit argument the model cannot plausibly set by accident.",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    }
+  ]
+}
