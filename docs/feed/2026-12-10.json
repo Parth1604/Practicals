@@ -1,0 +1,599 @@
+{
+  "date": "2026-12-10",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-12-10-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "Ask 'where does the loop live?' In a chain the loop is a Python `for`. In a graph the loop is an *edge* — and the checkpointer can pause it.",
+      "body": "A chain that retries or iterates does so in your code: nothing outside Python knows a loop exists. A graph encodes the loop as an edge back to a node, so the runtime can checkpoint each pass, stream each pass, and interrupt between passes. Same loop, different owner.",
+      "why": "Interview phrasing: 'LangGraph makes control flow a first-class, persistable thing; LCEL leaves it in Python.'"
+    },
+    {
+      "id": "2026-12-10-02",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "agent-ladder",
+      "title": "The ladder is one state machine zoomed three times: a prompt, a prompt in a loop, loops talking to loops.",
+      "body": "Chain: nodes run once, in order. Agent: one node loops until the model stops calling tools. Multi-agent: several such loops exchange messages through a parent state. The *data* on every rung is the same `messages` list — what grows is who may write to it.",
+      "why": "This is the single picture that connects chains, agents and multi-agent into one model.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "p",
+            "label": "prompt → model"
+          },
+          {
+            "id": "a",
+            "label": "model ⇄ tools (loop)"
+          },
+          {
+            "id": "m",
+            "label": "supervisor ⇄ agents"
+          }
+        ],
+        "edges": [
+          [
+            "p",
+            "a"
+          ],
+          [
+            "a",
+            "m"
+          ]
+        ],
+        "caption": "same `messages` list on every rung · each rung wraps the one before"
+      }
+    },
+    {
+      "id": "2026-12-10-03",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "hybrid-search",
+      "title": "Reciprocal rank fusion ignores scores entirely — it merges by *rank*, so BM25 and cosine never need to be on the same scale.",
+      "body": "RRF gives each document `Σ 1/(k + rank_i)` across retrievers (k≈60). A document ranked 1st by BM25 and 3rd by dense beats one ranked 2nd in only one list. No normalisation step, no tuned weights, and it is what most vector DBs implement under 'hybrid'.",
+      "quiz": {
+        "question": "Doc A is ranked 1st by BM25 and absent from the dense top-k. Doc B is ranked 2nd by both. With RRF (k=60), which wins and why?",
+        "options": [
+          "A — a first place always beats a second place",
+          "B — two contributions of 1/62 beat one of 1/61",
+          "They tie; RRF breaks ties by raw score",
+          "A — RRF weights BM25 higher by default"
+        ],
+        "answer": 1,
+        "explain": "B scores 1/62 + 1/62 ≈ 0.0323; A scores 1/61 ≈ 0.0164. RRF rewards agreement between retrievers, which is why it is robust to one retriever being noisy. It never looks at raw scores, so option 2 is wrong and option 3 invents a weighting that does not exist."
+      }
+    },
+    {
+      "id": "2026-12-10-04",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "tools-docstring",
+      "title": "The tool *name* is a prompt too: `search_orders_by_email` beats `search`, because the model picks tools by name before it reads the description.",
+      "body": "Name the verb and the key argument. The model sees a compact list of names first, especially under tool search, and the description only when it leans in. A vague name costs a wasted call; a precise one often removes the need for an example in the system prompt.",
+      "why": "Cheapest tool-selection fix in production: rename, redeploy, re-run the eval.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_core.tools import tool\n\n@tool(\"search_orders_by_email\", parse_docstring=True)\ndef search_orders(email: str, limit: int = 5) -> list[dict]:\n    \"\"\"Find a customer's recent orders.\n\n    Args:\n        email: Customer email, exact match.\n        limit: Max orders, newest first.\n    \"\"\"\n    return db.orders(email=email, limit=limit)"
+      }
+    },
+    {
+      "id": "2026-12-10-05",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "react-pattern",
+      "title": "A ReAct step is two messages, not one: the `AIMessage` with `tool_calls`, then one `ToolMessage` *per* call with a matching `tool_call_id`.",
+      "body": "The model may request three tools in one turn. The tool node runs all three and appends three `ToolMessage`s, each carrying the id from the request. Drop one and the next model call fails with 'tool_call_id not found' — the transcript must balance.",
+      "why": "Explains most 'invalid message sequence' errors when people hand-edit `messages` in state."
+    },
+    {
+      "id": "2026-12-10-06",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "memory-store",
+      "title": "Read memory *before* the model, write it *after*: two middleware hooks, one Store, no prompt f-strings in your nodes.",
+      "body": "`@before_model` pulls the user's memories into the system prompt; `@after_model` extracts anything new from the last turn and `put`s it. The agent loop stays untouched and memory becomes a swappable layer.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.agents.middleware import before_model, after_model\n\n@before_model\ndef recall(state, runtime):\n    hits = runtime.store.search((\"u\", runtime.context.user_id), query=state[\"messages\"][-1].content, limit=3)\n    notes = \"\\n\".join(h.value[\"text\"] for h in hits)\n    return {\"messages\": [SystemMessage(f\"Known about user:\\n{notes}\")]}\n\n@after_model\ndef remember(state, runtime):\n    fact = extract_fact(state[\"messages\"][-2:])      # small LLM call\n    if fact: runtime.store.put((\"u\", runtime.context.user_id), fact.id, {\"text\": fact.text})"
+      }
+    },
+    {
+      "id": "2026-12-10-07",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "mlflow-tracing",
+      "title": "Nest spans by *calling*, not by configuring: a `@mlflow.trace` function called inside another one is its child automatically.",
+      "body": "MLflow keeps the active span in a context var. Decorate the retriever, the reranker and the generator, call them from a decorated `answer()`, and the trace tree mirrors your call stack. Manual `start_span` is only for code you cannot decorate.",
+      "why": "Zero plumbing: refactor the function, the trace restructures itself.",
+      "code": {
+        "lang": "python",
+        "src": "import mlflow\nfrom mlflow.entities import SpanType\n\n@mlflow.trace(span_type=SpanType.RETRIEVER)\ndef retrieve(q): return vs.similarity_search(q, k=8)\n\n@mlflow.trace(span_type=SpanType.LLM)\ndef generate(q, docs): return llm.invoke(prompt.format(q=q, docs=docs)).content\n\n@mlflow.trace(span_type=SpanType.CHAIN)\ndef answer(q):\n    return generate(q, retrieve(q))     # two child spans under answer"
+      }
+    },
+    {
+      "id": "2026-12-10-08",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "rag-eval",
+      "title": "`AnswerRelevancyMetric` never reads the chunks — it only asks whether the *answer* addresses the *question*.",
+      "body": "Relevancy judges output against input. Faithfulness judges output against `retrieval_context`. Contextual precision/recall judge the retrieved chunks against the expected output. Each metric reads a different pair of fields, so the fields you fill decide which metrics are even meaningful.",
+      "quiz": {
+        "question": "You build `LLMTestCase(input=q, actual_output=a)` with no `retrieval_context` and no `expected_output`. Which DeepEval metric can you run *correctly*?",
+        "options": [
+          "FaithfulnessMetric",
+          "ContextualRecallMetric",
+          "AnswerRelevancyMetric",
+          "ContextualPrecisionMetric"
+        ],
+        "answer": 2,
+        "explain": "Relevancy needs only input and actual_output. Faithfulness requires retrieval_context; contextual recall and precision require both retrieval_context and expected_output and will raise on the missing field. Build the test case from what your trace actually captured."
+      }
+    },
+    {
+      "id": "2026-12-10-09",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "structured-output",
+      "title": "A `Field(description=...)` is a prompt the model reads *per field* — it is where 'ISO date, not relative' belongs, not in the system prompt.",
+      "body": "With `with_structured_output(Model)` the Pydantic schema is sent as the tool or JSON schema, descriptions included. A constraint stated next to the field is read exactly when the model fills that field; the same sentence in the system prompt competes with everything else.",
+      "why": "Most extraction bugs are fixed by moving one sentence from the prompt into a `Field`."
+    },
+    {
+      "id": "2026-12-10-10",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "send-fanout",
+      "title": "A `Send` carries *payload*, an edge carries *control*: the worker gets the dict you built, not the parent state.",
+      "body": "A normal edge says 'run B next, with the shared state'. `Send('B', {...})` says 'run B next, with *this* input' — once per `Send`. That is why the fan-out function returns a list and why the worker's input type can differ from the parent's.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "s",
+            "label": "split",
+            "kind": "terminal"
+          },
+          {
+            "id": "w1",
+            "label": "worker {chunk: 1}"
+          },
+          {
+            "id": "w2",
+            "label": "worker {chunk: 2}"
+          },
+          {
+            "id": "w3",
+            "label": "worker {chunk: 3}"
+          },
+          {
+            "id": "j",
+            "label": "join (reducer)",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "s",
+            "w1"
+          ],
+          [
+            "s",
+            "w2"
+          ],
+          [
+            "s",
+            "w3"
+          ],
+          [
+            "w1",
+            "j"
+          ],
+          [
+            "w2",
+            "j"
+          ],
+          [
+            "w3",
+            "j"
+          ]
+        ],
+        "caption": "each Send = one task with its own input · results merge through the reducer"
+      }
+    },
+    {
+      "id": "2026-12-10-11",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "hitl-middleware",
+      "title": "`edit` is the dangerous decision: the human rewrites the *arguments*, and the tool runs with them — your validation must run after the edit, not before.",
+      "body": "`interrupt_on={'transfer': {'allowed_decisions': ['approve','edit','reject']}}` lets a reviewer change `amount` before execution. Any check that ran in the model's turn saw the *old* value. Put argument validation inside the tool, or in `@wrap_tool_call`, where it sees the final arguments.",
+      "quiz": {
+        "question": "A `@before_model` guard rejects transfers over £10k. With HITL `edit` allowed, a reviewer edits a £5k transfer to £50k and approves. What happens?",
+        "options": [
+          "The guard re-runs and blocks it",
+          "The tool runs with £50k — the guard never saw the edited args",
+          "LangGraph rejects edits that change numeric fields",
+          "The edit is applied but the run pauses again for a second approval"
+        ],
+        "answer": 1,
+        "explain": "`@before_model` runs before the model proposes the call; the edit happens after. Only `@wrap_tool_call` or the tool body sees the arguments that will actually execute. Validation belongs at the last gate before the side effect."
+      }
+    },
+    {
+      "id": "2026-12-10-12",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "token-cost-tracking",
+      "title": "Usage is on the message, per call: `AIMessage.usage_metadata` — sum it yourself when you do not want a callback.",
+      "body": "Every `AIMessage` from a chat model carries `usage_metadata` with `input_tokens`, `output_tokens`, `total_tokens` and `input_token_details`. For a graph run, fold over the final `messages` list. The callback handler is the same numbers, collected for you.",
+      "why": "Lets a unit test assert 'this prompt change did not double input tokens'.",
+      "code": {
+        "lang": "python",
+        "src": "out = graph.invoke({\"messages\": [HumanMessage(q)]}, config)\n\nusage = {\"in\": 0, \"out\": 0, \"cached\": 0}\nfor m in out[\"messages\"]:\n    u = getattr(m, \"usage_metadata\", None)\n    if not u: continue\n    usage[\"in\"] += u[\"input_tokens\"]\n    usage[\"out\"] += u[\"output_tokens\"]\n    usage[\"cached\"] += (u.get(\"input_token_details\") or {}).get(\"cache_read\", 0)\nassert usage[\"in\"] < 20_000, usage"
+      }
+    },
+    {
+      "id": "2026-12-10-13",
+      "bucket": "next",
+      "type": "code",
+      "topic": "cron-idempotent-create",
+      "title": "Make `cron_id` a *function of the job*, not a random uuid — then every deploy sends the same key and `if_exists='do_nothing'` can actually match.",
+      "body": "Idempotency keys only work if the caller reproduces them. Derive `cron_id` from the assistant, schedule and thread, e.g. a uuid5 of that string. A random id per deploy defeats the whole point.",
+      "why": "Same lesson as Stripe idempotency keys — the key must be deterministic on the client.",
+      "code": {
+        "lang": "python",
+        "src": "import uuid\nfrom langgraph_sdk import get_client\n\nkey = uuid.uuid5(uuid.NAMESPACE_URL, f\"digest|{ASSISTANT_ID}|0 7 * * 1-5\")\nawait get_client(url=URL).crons.create(\n    assistant_id=ASSISTANT_ID,\n    schedule=\"0 7 * * 1-5\",\n    input={\"messages\": [{\"role\": \"user\", \"content\": \"daily digest\"}]},\n    cron_id=str(key),\n    if_exists=\"do_nothing\",       # redeploy ⇒ no duplicate job\n)"
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-10-14",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "mustache-double-brace",
+      "title": "A 422 is a *gift*: a template error at request time beats a judge that silently graded the literal string `{answer}` for a month.",
+      "body": "Mustache templates only substitute `{{name}}`. Before the change, `{name}` passed validation and reached the model as text, so every score was produced without the answer. Fail-fast validation turned an invisible eval bug into a loud one.",
+      "why": "General rule for eval infra: prefer errors over silently degraded scores — a wrong 0.8 is worse than a crash.",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-10-15",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "mcp-tool-split",
+      "title": "One tool per operation is cheaper for the *model*, not just safer: each tool's schema is small, and tool search can load only the one that fits.",
+      "body": "A single `sandbox_control(action=...)` tool needs a union of every action's arguments, so the schema is large and the model must reason about which fields apply. Split tools have narrow schemas, reject undeclared fields, and surface individually under tool search.",
+      "quiz": {
+        "question": "Which of these is NOT a reason to split a multi-action tool into one tool per operation?",
+        "options": [
+          "Smaller per-tool schemas in the prompt",
+          "Strict rejection of arguments that do not belong to that operation",
+          "Fewer round-trips, because several actions run in one call",
+          "Tool search can load only the relevant operation"
+        ],
+        "answer": 2,
+        "explain": "Splitting does not batch anything — if anything it may add calls. The wins are schema size, strictness and discoverability. If you need batching, that is a separate `batch_*` tool with an explicit list argument."
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-10-16",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "evaluator-version-pinning",
+      "title": "A score without a judge version is a number without units — pin the Hub commit in CI, and let `latest` float only in exploration.",
+      "body": "Reference the evaluator prompt by commit (`owner/judge:abc123`) in the experiment you compare against, so a re-run next month uses the identical rubric. Move the pin deliberately, re-baseline, then compare.",
+      "why": "Same discipline as pinning a model snapshot: you cannot attribute a score change to your app if the grader also changed.",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-10-17",
+      "bucket": "next",
+      "type": "code",
+      "topic": "rule-actions-webhook",
+      "title": "Route on `rule_actions`, not on the rule name: the payload tells you which action fired and whether it succeeded.",
+      "body": "A rule may add to a dataset, queue for annotation and call the webhook in one go. Your handler can now branch on each action's outcome instead of guessing from the rule's title — and alert when the dataset add failed but the webhook still fired.",
+      "code": {
+        "lang": "python",
+        "src": "from fastapi import FastAPI, Request\napp = FastAPI()\n\n@app.post(\"/langsmith/rule\")\nasync def on_rule(req: Request):\n    body = await req.json()\n    for act in body.get(\"rule_actions\", []):\n        if act[\"type\"] == \"add_to_dataset\" and act[\"status\"] != \"success\":\n            alert(f\"dataset add failed for rule {body['rule_id']}: {act}\")\n        if act[\"type\"] == \"add_to_annotation_queue\":\n            notify_reviewers(act[\"target_id\"])\n    return {\"ok\": True}"
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-10-18",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "dataset-clone-retries",
+      "title": "Retry-safe or retried — never both without an idempotency key. Dataset clone chose 'one attempt' because the operation is not idempotent.",
+      "body": "A clone that half-completed and was retried duplicated every example already copied. The fix was not a smarter retry but a default of zero retries, with an explicit opt-in. Any non-idempotent write should default the same way.",
+      "why": "Interview: 'when is a retry wrong?' — when the operation has no key to dedupe on.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "c",
+            "label": "clone",
+            "kind": "terminal"
+          },
+          {
+            "id": "e",
+            "label": "5xx mid-copy"
+          },
+          {
+            "id": "r",
+            "label": "retry (old)"
+          },
+          {
+            "id": "d",
+            "label": "duplicates",
+            "kind": "terminal"
+          },
+          {
+            "id": "f",
+            "label": "fail loudly (new)",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "c",
+            "e"
+          ],
+          [
+            "e",
+            "r"
+          ],
+          [
+            "r",
+            "d"
+          ],
+          [
+            "e",
+            "f"
+          ]
+        ],
+        "caption": "opt in: WithMaxRetries (Go) · maxRetries (Java)"
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-10-19",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "langsmith-replay",
+      "title": "`fails_differently` is the verdict that saves a bad deploy: the request still fails, but the failure moved — your fix changed behaviour without fixing the cause.",
+      "body": "`fixed` and `still_failing` are easy to read. `fails_differently` means the evaluator still rejects the output but for a new reason — often a fix that patched the symptom (e.g. added a retry) while the underlying retrieval miss remains. Treat it as a new finding, not a partial win.",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-10-20",
+      "bucket": "next",
+      "type": "code",
+      "topic": "experiments-run-cli",
+      "title": "stdin → JSON → stdout is a *language-agnostic* eval contract: a Go service, a shell script or a notebook export can all be the app under test.",
+      "body": "The CLI feeds each example's inputs as JSON on stdin and expects one JSON object on stdout. Your Python wrapper is three lines; the experiment, traces and evaluator runs are recorded by the CLI.",
+      "code": {
+        "lang": "python",
+        "src": "# app.py — run with: langsmith experiments run --dataset support-qa -- python app.py\nimport json, sys\nfrom graph import graph\n\ninputs = json.load(sys.stdin)\nout = graph.invoke({\"messages\": [{\"role\": \"user\", \"content\": inputs[\"question\"]}]})\nprint(json.dumps({\"answer\": out[\"messages\"][-1].content}))"
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-10-21",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "mcp-proxy-tracing",
+      "title": "Distributed tracing across MCP is header propagation: the client span's id rides on the MCP request, the server attaches its runs underneath.",
+      "body": "`configure_mcp(distributed_tracing=True)` on both sides makes the server's tool execution a child of the client's tool call, even across processes or hosts. Without the flag you get two unrelated traces that you must join by timestamp.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "a",
+            "label": "agent run",
+            "kind": "terminal"
+          },
+          {
+            "id": "t",
+            "label": "tool call (client)"
+          },
+          {
+            "id": "m",
+            "label": "MCP request + trace headers"
+          },
+          {
+            "id": "s",
+            "label": "server tool run"
+          },
+          {
+            "id": "d",
+            "label": "db / API",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "a",
+            "t"
+          ],
+          [
+            "t",
+            "m"
+          ],
+          [
+            "m",
+            "s"
+          ],
+          [
+            "s",
+            "d"
+          ]
+        ],
+        "caption": "one trace tree · configure_mcp() on client and server"
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-10-22",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "ainvoke-cancel-run-end",
+      "title": "A cancelled coroutine must still *close* its span — `asyncio.CancelledError` is an exit path, so the `finally` is where run-end belongs.",
+      "body": "The 1.9.2 fix moved the run-end call into cleanup that executes on cancellation. The general pattern for any tracing you write: open the span, do work, and end the span in `finally` — a cancelled task runs `finally` blocks, a crashed process does not.",
+      "quiz": {
+        "question": "Your custom tracer shows hundreds of 'running' spans that never end, all on requests where the client disconnected. Where is the bug most likely?",
+        "options": [
+          "Spans are ended only after `await model.ainvoke()` returns, not in a `finally`",
+          "The tracer is synchronous and cannot see async calls",
+          "Client disconnects are not visible to the server",
+          "`ainvoke` does not support cancellation"
+        ],
+        "answer": 0,
+        "explain": "When the request is cancelled the awaited call raises `CancelledError`; code after the `await` never runs, so the span stays open. Ending spans in `finally` (or an async context manager) closes them on every exit path."
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-10-23",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "openai-strict-unset",
+      "title": "`strict: true` is a *contract*: every property required, no `additionalProperties`, no open-ended `Optional`. Default to `false` and opt in per tool.",
+      "body": "Strict schemas buy exact-shape JSON but reject many ordinary Pydantic models. Sending `strict: false` when unset means a normal tool keeps working; mark `strict=True` only on tools whose schema you have made strict-compatible.",
+      "why": "Rule of thumb: strict for extraction tools with fixed shapes, non-strict for search-like tools with optional filters.",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-10-24",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "mcp-destructive-confirm",
+      "title": "`confirm: true` is a *tool-side* HITL: the server refuses until the argument is present, so even a client with no interrupt support gets a pause.",
+      "body": "Client-side HITL (middleware, `interrupt_on`) depends on the host agent being configured. A destructive MCP tool that requires an explicit `confirm` argument moves the safeguard into the tool contract itself, and its error message tells the model to ask the user.",
+      "why": "Design your own MCP servers this way: the safeguard travels with the tool, not with each integration.",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-10-25",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "messages-stream-incremental",
+      "title": "langgraph 1.3.0 (Dec 8): `stream_mode='messages'` now reads only the messages *added since the last node* — per-node overhead at 5k messages fell from 321 µs to 122 µs.",
+      "body": "Previously every node re-read the full history to find new tokens. Now it diffs against the previous node's length, falling back to a full read only when the history was edited or shortened. Output is identical; long threads just stream faster.",
+      "why": "Also drops Python 3.10 across langgraph, prebuilt, CLI and SDK — 3.10 installs stay pinned to 1.2.x.",
+      "code": {
+        "lang": "python",
+        "src": "# nothing to change — upgrade and the same loop is cheaper\n# pip install -U \"langgraph>=1.3.0\"\nfor msg, meta in graph.stream(inputs, config, stream_mode=\"messages\"):\n    if meta[\"langgraph_node\"] == \"answer\":\n        print(msg.content, end=\"\", flush=True)"
+      },
+      "source": "https://pypi.org/project/langgraph/"
+    },
+    {
+      "id": "2026-12-10-26",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "run-derived-message-ids",
+      "title": "langgraph 1.3.0: an input message with no `id` now gets one *derived from the run id* — so replaying the same run reproduces the same ids.",
+      "body": "Random ids made two replays of one checkpoint differ in a field that should not matter, which broke equality checks and snapshot diffs. Deriving the id from the run makes the first checkpoint of a replay byte-identical to the original.",
+      "why": "Completes the default-ids story from langchain-core 1.9: ids everywhere, and deterministic where the runtime creates them.",
+      "source": "https://pypi.org/project/langgraph/"
+    },
+    {
+      "id": "2026-12-10-27",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "persistent-agents-pillars",
+      "title": "LangChain's 'Building Persistent Agents' (Dec 8): four pillars — goal-oriented, always-on, improves over time, multiplayer — and each depends on the others.",
+      "body": "A goal is an ongoing responsibility ('grow readership'), not a bounded task ('write this article'). Always-on means event-driven wakeups plus self-scheduling. Improvement is memory fed by seed, feedback, outcomes and discovery. Multiplayer means many users in one session, so permissions are re-checked per sender.",
+      "why": "This is LangChain's current definition of the product category — expect the vocabulary in interviews.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "g",
+            "label": "goal-oriented"
+          },
+          {
+            "id": "a",
+            "label": "always-on"
+          },
+          {
+            "id": "i",
+            "label": "improves over time"
+          },
+          {
+            "id": "m",
+            "label": "multiplayer / multi-surface"
+          }
+        ],
+        "edges": [
+          [
+            "g",
+            "a"
+          ],
+          [
+            "a",
+            "i"
+          ],
+          [
+            "i",
+            "g"
+          ],
+          [
+            "m",
+            "a"
+          ]
+        ],
+        "caption": "harness = Deep Agents · runtime = Agent Server · governed outside the prompt"
+      },
+      "source": "https://www.langchain.com/blog/building-persistent-agents"
+    },
+    {
+      "id": "2026-12-10-28",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "heartbeat-vs-scheduler",
+      "title": "Two ways an agent wakes itself: a *heartbeat* (fixed interval, 'keep making progress') and a *scheduler* (the agent books a specific follow-up).",
+      "body": "The heartbeat is a dumb cron with general instructions — OpenClaw's default is every 30 minutes. The scheduler is a tool the agent calls: 'check this PR again at 14:00'. Heartbeats guarantee liveness; scheduled runs carry intent. Persistent agents use both, on the Agent Server cron API.",
+      "why": "Maps directly onto `runtime.schedules` and `client.crons` — a heartbeat is one cron, scheduler calls are many.",
+      "source": "https://www.langchain.com/blog/building-persistent-agents"
+    },
+    {
+      "id": "2026-12-10-29",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "judge-panel-majority",
+      "title": "arXiv 2612.11523 (Dec 7, AAAI-27): a majority vote of five frontier LLM judges *trailed* one well-chosen single judge by ~0.08–0.11 balanced accuracy on adversarial agent traces.",
+      "body": "Agreement between judges cannot tell you which judges are right — the paper proves accuracy and error correlation are unidentifiable from unlabelled votes. A single judge selected on a small labelled set beat the panel; the open-weight panel showed no gap, so it depends on composition.",
+      "quiz": {
+        "question": "You have five LLM judges and no labels. Three agree the agent run is safe. What does the paper say this agreement tells you?",
+        "options": [
+          "The run is safe with ~3/5 confidence",
+          "Almost nothing — correlated errors are indistinguishable from correct agreement without labels",
+          "The two dissenters are the weaker models",
+          "Majority is reliable once the panel has ≥5 members"
+        ],
+        "answer": 1,
+        "explain": "Judges share training data and blind spots, so they can agree while being wrong together. Only a labelled audit set can separate 'agree because right' from 'agree because similar'. Spend your budget on a few hundred labels and judge selection, not on more panel members."
+      },
+      "source": "https://arxiv.org/abs/2612.11523"
+    },
+    {
+      "id": "2026-12-10-30",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "agent-identity-sub",
+      "title": "LangSmith (Dec 2026): an agent's access-token `sub` is now `agent:<agent_uuid>:env:<env>` — the workspace moved to the `ls_workspace_id` claim, so check *both*.",
+      "body": "Workload identity for AWS, Azure and GCP uses the new `sub`. If your service authorises on `sub` alone, a dev-environment agent and a prod agent with the same uuid now differ only by `env`, and two workspaces could share an agent id — read `ls_workspace_id` too.",
+      "why": "Also this week: sandbox callback signing keys moved to `/api/v2/sandboxes/jwks.json` (Dec 10 cutover) — use `SandboxTokenVerifier` in `langsmith>=0.16.8`.",
+      "code": {
+        "lang": "python",
+        "src": "import re\n\ndef authorize(claims: dict) -> bool:\n    m = re.fullmatch(r\"agent:(?P<agent>[0-9a-f-]{36}):env:(?P<env>\\w+)\", claims[\"sub\"])\n    if not m:\n        return False\n    return (\n        m[\"env\"] == \"prod\"\n        and claims.get(\"ls_workspace_id\") == ALLOWED_WORKSPACE\n        and m[\"agent\"] in ALLOWED_AGENTS\n    )"
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    }
+  ]
+}
