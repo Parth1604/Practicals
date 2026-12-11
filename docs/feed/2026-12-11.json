@@ -1,0 +1,516 @@
+{
+  "date": "2026-12-11",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-12-11-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "Ask 'who owns the *state*?' A chain owns nothing between calls — you pass it in. A graph owns a typed `State` and every node edits one copy.",
+      "body": "In LCEL the output of one step *is* the input of the next: there is no shared place to put a counter, a retrieved-docs list and the messages at once, so you tuck them into a dict and thread it through. A graph declares that dict once as `State`, and nodes return *patches* to it. The checkpointer saves that one object; the chain has nothing to save.",
+      "why": "Interview phrasing: 'LangGraph adds a persistent, typed, shared state and lets control flow read it; LCEL is pure data flow.'"
+    },
+    {
+      "id": "2026-12-11-02",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "agent-ladder",
+      "title": "Climb the ladder by moving one thing: *who writes to `messages`*. One writer is a chain, a loop of two is an agent, many loops is multi-agent.",
+      "body": "Chain: your code writes the input, the model writes one answer. Agent: the model writes tool calls, the tool node writes results, repeat. Multi-agent: each agent is such a loop, and a parent state decides whose turn it is. Nothing else changes — the same `add_messages` reducer handles all three.",
+      "why": "This is how chains, agents and multi-agent connect: not three frameworks, one list with more and more writers.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "c",
+            "label": "chain: you → model → done"
+          },
+          {
+            "id": "a",
+            "label": "agent: model ⇄ tools until no tool_calls"
+          },
+          {
+            "id": "m",
+            "label": "multi-agent: parent picks which loop writes next"
+          }
+        ],
+        "edges": [
+          [
+            "c",
+            "a"
+          ],
+          [
+            "a",
+            "m"
+          ]
+        ],
+        "caption": "same `messages` list · more writers per rung"
+      }
+    },
+    {
+      "id": "2026-12-11-03",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "checkpointing",
+      "title": "A checkpoint is written per *super-step*, not per node: two nodes that run in parallel land in the *same* checkpoint.",
+      "body": "Pregel runs the graph in steps; every node that is ready runs in one step, and only then does the checkpointer save. So `get_state_history()` shows one snapshot for a fan-out of five workers, with all five writes applied. You cannot time-travel to 'after worker 3 but before worker 4' — they never existed separately.",
+      "why": "Explains why `durability='sync'` is a per-step tax and why parallel branches cannot be resumed individually."
+    },
+    {
+      "id": "2026-12-11-04",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "rag-chunking",
+      "title": "Overlap is insurance against *cutting a sentence in half* — it does nothing for a reference three paragraphs away.",
+      "body": "`chunk_overlap` repeats the tail of chunk N at the head of chunk N+1, so a fact spanning the boundary survives in at least one chunk. Overlap is not context: if the answer needs a definition from earlier in the document, 200 overlapping characters will not carry it. That is a job for parent-document or neighbour retrieval.",
+      "quiz": {
+        "question": "You raise `chunk_overlap` from 50 to 400 characters. Which problem does this fix?",
+        "options": [
+          "A table's header row and data rows landing in different chunks, 3 chunks apart",
+          "A sentence that straddles a chunk boundary being unreadable in both halves",
+          "The embedding model truncating chunks that exceed its max tokens",
+          "Dense retrieval missing exact product codes"
+        ],
+        "answer": 1,
+        "explain": "Overlap only duplicates the text right at the boundary, so it rescues straddling sentences (option 2). A header three chunks away needs a structure-aware splitter or parent retrieval; truncation is a `chunk_size` problem; product codes are a BM25 problem. Bigger overlap also multiplies index size — it is the most over-tuned knob in RAG."
+      }
+    },
+    {
+      "id": "2026-12-11-05",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "supervisor-pattern",
+      "title": "A handoff is a tool whose *result* is a `Command`: the specialist's reply goes into state *and* the graph routes in one return.",
+      "body": "Instead of a supervisor that calls specialists as plain functions, give it handoff tools. Each returns `Command(goto='billing', update={...})`, so the tool call both records the decision in `messages` and moves control. The supervisor's trace shows *why* it routed; the route itself is not hidden in a conditional edge.",
+      "why": "Interviewers ask 'how does the supervisor hand off?' — this is the current LangGraph answer.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_core.tools import tool\nfrom langgraph.types import Command\n\n@tool\ndef transfer_to_billing(reason: str) -> Command:\n    \"\"\"Hand the conversation to the billing specialist.\"\"\"\n    return Command(\n        goto=\"billing\",\n        update={\"messages\": [{\"role\": \"ai\", \"content\": f\"→ billing: {reason}\"}]},\n        graph=Command.PARENT,\n    )"
+      }
+    },
+    {
+      "id": "2026-12-11-06",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "guardrails",
+      "title": "A guardrail that *raises* kills the run; one that *returns a replacement* keeps the thread alive. Choose by who should see the failure.",
+      "body": "In `@after_model`, returning `{'messages': [AIMessage(id=msg.id, content='I can't help with that')]}` swaps the answer by id and the user gets a polite reply. Raising an exception surfaces in your API as a 500 and leaves the thread with no assistant turn. Both are 'blocking' — only one is a product.",
+      "quiz": {
+        "question": "An `@after_model` hook detects a leaked card number in the model's reply. Which action keeps the conversation usable *and* leaves a trace you can audit?",
+        "options": [
+          "Raise `ValueError('PII leak')` so the run fails fast",
+          "Return a replacement `AIMessage` with the same `id` and log feedback on the run",
+          "Return `None` and rely on the frontend regex to mask it",
+          "Delete the message with `RemoveMessage` and return nothing else"
+        ],
+        "answer": 1,
+        "explain": "Same-id replacement is an *edit* via `add_messages`, so the thread stays coherent and the user sees a safe reply; feedback on the run makes it findable later. Raising breaks the thread, the frontend regex is not a guardrail, and deleting the reply leaves the model's turn missing — the next call sees a dangling tool loop or an unanswered user."
+      }
+    },
+    {
+      "id": "2026-12-11-07",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "observability-lanes",
+      "title": "Each lane has a different *judge budget*: pytest uses asserts, CI uses a dataset with an LLM judge on 100 rows, production samples 1 % — the same evaluator code, three sample sizes.",
+      "body": "The mistake is one lane doing all three jobs. Online evaluators on every trace cost more than the app; pytest with LLM judges makes the suite flaky and slow. Write the evaluator once, parameterise how often it runs: every test, every PR, every hundredth request.",
+      "why": "Cogent Security's setup (Dec 8 post): PR-gated offline evals plus an hourly production grader — two lanes, one rubric."
+    },
+    {
+      "id": "2026-12-11-08",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "mlflow-tracing",
+      "title": "`mlflow.langchain.autolog()` is one line, but the span *names* come from your Runnable names — name the chain or the trace reads as `RunnableSequence`.",
+      "body": "Autolog wraps every LangChain callback into MLflow spans. Anonymous LCEL steps show up as `RunnableLambda` ×6; `.with_config(run_name='rerank')` turns them into something a teammate can read. The same names drive `search_traces` filters later.",
+      "why": "Trace readability is a hiring signal: 'show me a trace' is a common interview follow-up.",
+      "code": {
+        "lang": "python",
+        "src": "import mlflow\nmlflow.langchain.autolog()\n\nchain = (\n    retriever.with_config(run_name=\"retrieve\")\n    | rerank.with_config(run_name=\"rerank\")\n    | prompt | llm.with_config(run_name=\"answer\")\n)\nchain.invoke(\"refund window?\")  # spans: retrieve → rerank → answer"
+      }
+    },
+    {
+      "id": "2026-12-11-09",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "structured-output",
+      "title": "`with_structured_output` returns the *object*, not an `AIMessage` — token usage and the trace's finish reason are gone unless you ask for `include_raw=True`.",
+      "body": "The convenience hides the message. If you need `usage_metadata`, the refusal field, or to append the model's turn to `messages`, the parsed object cannot give it to you. `include_raw=True` returns `{'raw': AIMessage, 'parsed': obj, 'parsing_error': ...}`.",
+      "quiz": {
+        "question": "`llm.with_structured_output(Invoice).invoke(msgs)` works, but your cost dashboard shows zero tokens for this step. Why?",
+        "options": [
+          "Structured output calls are free on most providers",
+          "The parsed Pydantic object has no `usage_metadata`; use `include_raw=True` or a usage callback",
+          "Pydantic strips metadata during validation",
+          "The tokens were attributed to the parent agent instead"
+        ],
+        "answer": 1,
+        "explain": "The call still costs tokens; you threw away the message that carried them. `include_raw=True` keeps the `AIMessage` (with `usage_metadata`), or a `UsageMetadataCallbackHandler` on the invoke catches it without changing the return shape."
+      }
+    },
+    {
+      "id": "2026-12-11-10",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "deep-agents-pattern",
+      "title": "The deep-agent file system is a *scratchpad with addresses*: a sub-agent writes `/research/vendor-a.md`, the parent reads the path, never the content, until it needs it.",
+      "body": "Four tools — `ls`, `read_file`, `write_file`, `edit_file` — over a Store-backed virtual filesystem turn long outputs into references. The planning tool writes a todo list the same way. Context stays small because the prompt holds *pointers*, and the model decides what to page in.",
+      "why": "Pattern name for interviews: context offloading. Deep Agents is the reference implementation."
+    },
+    {
+      "id": "2026-12-11-11",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "context-offloading",
+      "title": "Offload by *size*, not by type: a tool result over N tokens goes to the Store and returns a handle; under N it goes into the prompt as usual.",
+      "body": "A `@wrap_tool_call` middleware measures the `ToolMessage`, and if it is big, writes it under `(thread_id, 'blobs')` with a short summary and a key. The model sees 'stored 48 KB of logs as blob:7; first lines: …' and can `read_blob('7')` when it actually needs them.",
+      "why": "Beats summarisation middleware for raw data: nothing is lost, it is just not in the window."
+    },
+    {
+      "id": "2026-12-11-12",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "functional-api",
+      "title": "`@task` + `@entrypoint` is the agent loop with *no graph diagram*: every `@task` call is checkpointed, so a crash resumes at the task that was running.",
+      "body": "The functional API keeps your `while` loop in Python but makes each task result durable. On resume, completed tasks return their saved results instantly and the loop continues. You lose the visual graph and gain plain code — good for pipelines you would otherwise write as a script.",
+      "code": {
+        "lang": "python",
+        "src": "from langgraph.func import entrypoint, task\nfrom langgraph.checkpoint.memory import InMemorySaver\n\n@task\ndef call_model(messages): return llm.invoke(messages)\n\n@entrypoint(checkpointer=InMemorySaver())\ndef agent(messages):\n    while (ai := call_model(messages).result()).tool_calls:\n        messages = messages + [ai] + run_tools(ai).result()\n    return ai"
+      }
+    },
+    {
+      "id": "2026-12-11-13",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "messages-stream-incremental",
+      "title": "The incremental diff in `stream_mode='messages'` falls back to a *full read* when the list shrank — a `RemoveMessage` in a node costs you the fast path for that step.",
+      "body": "langgraph 1.3.0 remembers the message count after each node and only inspects new entries. If a node deletes or rewrites history, the count no longer lines up and the streamer rescans. Correctness is unchanged; only the per-node cost moves.",
+      "quiz": {
+        "question": "After upgrading to langgraph 1.3, which node still pays the old full-history scan in `stream_mode='messages'`?",
+        "options": [
+          "A node that appends one `AIMessage`",
+          "A node that returns `RemoveMessage(id=...)` for three old messages",
+          "A node that appends five `ToolMessage`s",
+          "A node that returns no `messages` update at all"
+        ],
+        "answer": 1,
+        "explain": "Appends keep the length monotonic, so the diff works. Removals shorten the list and trigger the fallback rescan. Put trimming in a dedicated node that runs rarely (or in middleware) rather than in every turn."
+      }
+    },
+    {
+      "id": "2026-12-11-14",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "run-derived-message-ids",
+      "title": "Run-derived ids make *replays reproducible*: the same input in the same run gets the same `id`, so a re-executed node does not double-append.",
+      "body": "langgraph 1.3.0 derives an input message's id from the run id when none is given. Replay from a checkpoint re-runs a node with identical inputs, and `add_messages` sees the same id, so it edits in place instead of appending a twin. With random uuids, every replay grew the thread.",
+      "why": "Interview follow-up: 'how do you make a resumed run idempotent?' — stable ids plus upsert reducers."
+    },
+    {
+      "id": "2026-12-11-15",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "persistent-agents-pillars",
+      "title": "The four pillars are *dependencies*, not a checklist: an always-on agent without a goal is a cron job; a goal without memory is Groundhog Day.",
+      "body": "Goal-oriented gives the loop a stopping condition. Always-on gives it a chance to make progress without a human prompt. Improves-over-time needs memory of past attempts. Multiplayer needs identity, so two agents on one goal do not undo each other. Remove any one and the others stop meaning anything.",
+      "why": "LangChain's 'Building Persistent Agents' (Dec 8) — expect this to become the standard vocabulary."
+    },
+    {
+      "id": "2026-12-11-16",
+      "bucket": "next",
+      "type": "code",
+      "topic": "heartbeat-vs-scheduler",
+      "title": "Heartbeat is a *cron* on the assistant; scheduler is `runs.create(after_seconds=...)` by the agent itself — two SDK calls, two philosophies.",
+      "body": "A heartbeat fires on a fixed interval and asks 'anything to do?' — simple, but wakes the agent for nothing most of the time. A scheduled follow-up is booked by the agent for a specific moment ('check the PR in 30 min'). Most persistent agents run both: a slow heartbeat plus precise follow-ups.",
+      "code": {
+        "lang": "python",
+        "src": "from langgraph_sdk import get_client\nclient = get_client(url=URL)\n\n# heartbeat: every 15 min, always\nawait client.crons.create(\"monitor\", schedule=\"*/15 * * * *\",\n                          input={\"messages\": [{\"role\": \"user\", \"content\": \"heartbeat\"}]})\n# scheduler: the agent books one follow-up\nawait client.runs.create(thread_id, \"monitor\", after_seconds=1800,\n                         input={\"messages\": [{\"role\": \"user\", \"content\": \"re-check PR 42\"}]})"
+      }
+    },
+    {
+      "id": "2026-12-11-17",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "judge-panel-majority",
+      "title": "A panel only beats a single judge when the judges' *errors are independent* — five frontier models trained on similar data fail on the same adversarial traces together.",
+      "body": "Majority voting assumes uncorrelated mistakes. The AAAI-27 paper measured the opposite on agent traces: judges shared blind spots, so the vote amplified them. A single well-calibrated judge with a rubric and reference examples scored higher. Spend the budget on calibration, not on more voters.",
+      "why": "Interview angle: 'how would you reduce judge noise?' — calibrate against labels before you ensemble."
+    },
+    {
+      "id": "2026-12-11-18",
+      "bucket": "next",
+      "type": "code",
+      "topic": "agent-identity-sub",
+      "title": "Parse the agent token *defensively*: `sub` says which agent and environment, `ls_workspace_id` says where — a check that reads only `sub` now authorises the wrong workspace.",
+      "body": "The `sub` claim became `agent:<agent_uuid>:env:<env>`. Anything that split `sub` to find the workspace is silently wrong. Read the workspace from its own claim, and treat an unexpected `sub` shape as a hard failure.",
+      "code": {
+        "lang": "python",
+        "src": "import re\nSUB = re.compile(r\"^agent:(?P<agent>[0-9a-f-]{36}):env:(?P<env>\\w+)$\")\n\ndef agent_identity(claims: dict) -> tuple[str, str, str]:\n    m = SUB.match(claims.get(\"sub\", \"\"))\n    if not m:\n        raise PermissionError(\"not an agent token\")\n    return m[\"agent\"], m[\"env\"], claims[\"ls_workspace_id\"]"
+      }
+    },
+    {
+      "id": "2026-12-11-19",
+      "bucket": "next",
+      "type": "code",
+      "topic": "overwrite-reducer",
+      "title": "`Overwrite(value)` bypasses the reducer for one write — and two `Overwrite`s on the same key in one super-step raise `InvalidUpdateError`.",
+      "body": "`add_messages` always merges. When a node must *replace* the list (compaction, loading a saved transcript), wrap the value in `Overwrite` and the channel takes it verbatim. The one-per-step rule exists because there is no way to order two replacements that ran in parallel.",
+      "why": "Cleaner than `RemoveMessage(REMOVE_ALL_MESSAGES)` followed by appends when you already hold the final list.",
+      "code": {
+        "lang": "python",
+        "src": "from langgraph.types import Overwrite\n\ndef compact(state):\n    summary = llm.invoke([\"Summarise:\", *state[\"messages\"]])\n    return {\"messages\": Overwrite([summary])}  # reducer skipped"
+      }
+    },
+    {
+      "id": "2026-12-11-20",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "delta-channel",
+      "title": "`DeltaChannel` stores *writes*, not the list: each checkpoint saves what changed, and every `snapshot_frequency`-th update saves the whole value to keep loads bounded.",
+      "body": "A 5,000-message thread checkpointed as a full list is 5,000 messages per super-step. A delta channel writes only this step's messages and replays deltas from the last snapshot on load. `Annotated[list, DeltaChannel(add_messages, snapshot_frequency=50)]` is the opt-in; `Overwrite` resets the delta chain.",
+      "why": "The checkpoint-size problem behind long-running agents — this is the first-class answer."
+    },
+    {
+      "id": "2026-12-11-21",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "retry-vs-fallback",
+      "title": "Four retry layers, four blast radii: `with_retry()` re-runs a step, `ToolRetryMiddleware` re-runs a tool, `ModelFallbackMiddleware` swaps the model, `RetryPolicy` re-runs a node.",
+      "body": "Pick the smallest layer that contains the failure. A flaky HTTP tool → tool retry. A provider 529 → model fallback. A node with a non-idempotent side effect → node retry with care, or none. Stacking all four turns one timeout into dozens of calls.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "s",
+            "label": "with_retry(): one Runnable step"
+          },
+          {
+            "id": "t",
+            "label": "ToolRetryMiddleware: one tool call"
+          },
+          {
+            "id": "m",
+            "label": "ModelFallbackMiddleware: next model"
+          },
+          {
+            "id": "n",
+            "label": "RetryPolicy: whole node"
+          }
+        ],
+        "edges": [
+          [
+            "s",
+            "t"
+          ],
+          [
+            "t",
+            "m"
+          ],
+          [
+            "m",
+            "n"
+          ]
+        ],
+        "caption": "smaller blast radius first · they multiply when stacked"
+      }
+    },
+    {
+      "id": "2026-12-11-22",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "truncated-output-handling",
+      "title": "`normalized_finish_reason == 'length'` is a *truncation*, not an answer — an agent that appends it to `messages` and continues is reasoning from half a thought.",
+      "body": "Every provider's 'ran out of max_tokens' maps to the same normalised value since langchain-core 1.8. Check it in `@after_model`: either raise `max_tokens`, ask the model to continue, or fail the turn. Treating a cut-off `AIMessage` as final is the quiet bug behind 'the agent stopped mid-list'.",
+      "quiz": {
+        "question": "An `@after_model` hook sees `response_metadata['normalized_finish_reason'] == 'length'` and no tool calls. What is the *wrong* reaction?",
+        "options": [
+          "Return `jump_to='model'` after raising `max_tokens` in the request",
+          "Append a user turn 'continue' and re-run the model",
+          "Let the loop exit — no tool calls means the agent is done",
+          "Fail the run with a retryable error"
+        ],
+        "answer": 2,
+        "explain": "No tool calls is the ReAct exit condition, but here it is an artefact of truncation: the model may have been halfway through emitting a tool call. Options 1, 2 and 4 all acknowledge the cut; option 3 ships a broken turn."
+      }
+    },
+    {
+      "id": "2026-12-11-23",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "tool-search-retrievers",
+      "title": "Pick the retriever by *how users name tools*: BM25 wins when queries reuse tool words (`refund`), embeddings win when they paraphrase (`give the money back`).",
+      "body": "`ToolSearchMiddleware(retriever=BM25ToolRetriever(k=5))` indexes names and descriptions lexically, zero dependencies. `EmbeddingToolRetriever(embeddings, k=5, score_threshold=0.3)` needs an embedding call per search but catches synonyms. Start with BM25; switch when the eval shows search misses on paraphrased requests.",
+      "why": "Same lexical-vs-semantic trade-off as RAG hybrid search, now applied to a catalog of tools."
+    },
+    {
+      "id": "2026-12-11-24",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "cost-attribution-tags",
+      "title": "Cost per *customer* is a tag, cost per *request* is metadata: tag `customer:acme` on every run and the spend dashboard groups itself.",
+      "body": "Token usage lands on each model run; attribution is a join against something stable. Tags are what LangSmith and MLflow group by, so a `customer:` and an `agent:` tag on the root run roll up to a per-tenant bill. Metadata is for the one-off details (request id, prompt hash) you filter on, not group by.",
+      "why": "Cogent Security routes nearly all inference through LangSmith for exactly this: cost by agent and customer profile."
+    },
+    {
+      "id": "2026-12-11-25",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "transcript-channel",
+      "title": "langgraph 1.3.2 (Dec 10): `TranscriptChannel` (beta) stores `messages` as an *append-only transcript* — the checkpoint keeps only `(transcript_id, head)`, each message is written once.",
+      "body": "Nodes still see a normal list and `add_messages` still applies. Underneath, appends extend the transcript; an edit, a `RemoveMessage` or an `Overwrite` that touches stored messages *forks* a new transcript sharing the first k entries. Needs a checkpointer that implements `get_transcript`.",
+      "why": "Checkpoint size no longer grows with thread length — the storage story for persistent agents.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "n",
+            "label": "node returns messages"
+          },
+          {
+            "id": "r",
+            "label": "add_messages"
+          },
+          {
+            "id": "t",
+            "label": "transcript: entries 1..head"
+          },
+          {
+            "id": "c",
+            "label": "checkpoint: (transcript_id, head)"
+          }
+        ],
+        "edges": [
+          [
+            "n",
+            "r"
+          ],
+          [
+            "r",
+            "t"
+          ],
+          [
+            "t",
+            "c"
+          ]
+        ],
+        "caption": "append → same transcript · edit below head → fork"
+      },
+      "source": "https://pypi.org/project/langgraph/"
+    },
+    {
+      "id": "2026-12-11-26",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "indexed-add-messages",
+      "title": "langgraph 1.3.2: `add_messages` keeps an `id → index` cache between super-steps, so a 10k-message thread no longer rebuilds the whole map on every append.",
+      "body": "The channel tracks the list it last produced and reuses its index when the next update arrives on the same object. An `Overwrite` or any exception invalidates the cache. Behaviour is identical; it is purely the cost of the reducer that drops from O(n) per write to O(new messages).",
+      "why": "Together with incremental `messages` streaming (1.3.0) and `DeltaChannel`, this is the long-thread performance trio.",
+      "source": "https://pypi.org/project/langgraph/"
+    },
+    {
+      "id": "2026-12-11-27",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "fallback-on-predicate",
+      "title": "langchain 1.6.0 (Dec 10): `ModelFallbackMiddleware(..., fallback_on=)` — fall back on *rate limits only*, and let a bad request fail on the first model.",
+      "body": "Before, any exception triggered the next model, so a malformed tool schema was retried across three providers. `fallback_on` takes a tuple of exception types or a predicate. LangGraph control-flow exceptions always propagate regardless.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.agents.middleware import ModelFallbackMiddleware\n\ndef transient(exc: Exception) -> bool:\n    return getattr(exc, \"is_retryable\", False) or \"429\" in str(exc)\n\nfallback = ModelFallbackMiddleware(\n    \"anthropic:claude-sonnet-5-5\",\n    \"openai:gpt-5.5\",\n    fallback_on=transient,   # or (RateLimitError, TimeoutError)\n)"
+      },
+      "source": "https://pypi.org/project/langchain/"
+    },
+    {
+      "id": "2026-12-11-28",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "jump-to-pending-tools",
+      "title": "langchain 1.6.0: middleware `jump_to='tools'` now dispatches *only unanswered* tool calls, one `Send` each — a call the human rejected is never run twice.",
+      "body": "Previously the jump routed to the tools node wholesale, and every tool call on the last `AIMessage` ran again, including ones HITL had already answered with a synthetic `ToolMessage`. Now the same filter that guards the default model→tools edge guards the jump; with nothing pending, the jump is a no-op.",
+      "quiz": {
+        "question": "The last `AIMessage` has calls `a` and `b`. HITL rejected `b` (a `ToolMessage` for `b` exists). An `@after_model` hook returns `jump_to='tools'`. In langchain 1.6.0, what runs?",
+        "options": [
+          "Both `a` and `b`",
+          "Only `a`, as its own task",
+          "Nothing — the jump is ignored when any `ToolMessage` exists",
+          "Only `b`, because rejected calls are retried"
+        ],
+        "answer": 1,
+        "explain": "Pending = tool calls with no matching `tool_call_id` in the following `ToolMessage`s. `b` is answered, so only `a` is sent. Before 1.6.0 the rejected `b` could run anyway — a silent HITL bypass."
+      },
+      "source": "https://pypi.org/project/langchain/"
+    },
+    {
+      "id": "2026-12-11-29",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "require-finish-signal",
+      "title": "langchain-core 1.9.3 (Dec 9): `require_finish_signal=True` turns a stream that *dies mid-sentence* into `IncompleteStreamError` instead of a confident half-answer.",
+      "body": "A dropped connection used to end the stream quietly; the chunks so far became the final `AIMessage` and the agent carried on. Now, if no chunk carried a finish reason, the model raises a retryable error with the partial message attached. Integrations whose APIs always send one enable it by default; set `False` for OpenAI-compatible servers that never do.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_core.exceptions import IncompleteStreamError\n\nllm = init_chat_model(\"openai:gpt-5.5\", require_finish_signal=True)\ntry:\n    answer = llm.invoke(messages)        # streaming under the hood\nexcept IncompleteStreamError as e:\n    partial = e.raw_message             # what arrived before the cut\n    answer = llm.invoke(messages)       # e.is_retryable is True"
+      },
+      "source": "https://pypi.org/project/langchain-core/"
+    },
+    {
+      "id": "2026-12-11-30",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "eval-pr-gating",
+      "title": "Cogent Security × LangSmith (Dec 8): a PR that touches a system prompt *must* ship with an eval report — and every production failure becomes a new 'agent unit test'.",
+      "body": "50–60 queries run in a sandbox against staging data, scored by a cross-provider judge over several samples that reads the *whole trace* (tool use included). An hourly production grader samples live sessions for groundedness, tool handling and security. In one 48-hour window, 99 of 494 traces had tool-argument mismatches the agent recovered from — invisible without the grader.",
+      "why": "Their rule: only add complexity you can measure. Treat eval queries as unit tests that grow from production failures.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "p",
+            "label": "PR changes prompt"
+          },
+          {
+            "id": "e",
+            "label": "sandbox eval: 50–60 queries × N samples"
+          },
+          {
+            "id": "j",
+            "label": "trace-reading judge"
+          },
+          {
+            "id": "s",
+            "label": "ship → hourly prod grader"
+          },
+          {
+            "id": "f",
+            "label": "new failure → add query"
+          }
+        ],
+        "edges": [
+          [
+            "p",
+            "e"
+          ],
+          [
+            "e",
+            "j"
+          ],
+          [
+            "j",
+            "s"
+          ],
+          [
+            "s",
+            "f"
+          ],
+          [
+            "f",
+            "e"
+          ]
+        ],
+        "caption": "50k traces/week · 1.1M model calls · failures feed the suite"
+      },
+      "source": "https://www.langchain.com/blog/how-cogent-security-is-building-the-first-ai-native-cyber-defense-factory-with-langsmith"
+    }
+  ]
+}
