@@ -1,0 +1,540 @@
+{
+  "date": "2026-12-12",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-12-12-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "Ask 'what happens when it crashes?' A chain restarts from the *first* step. A graph restarts from the *last checkpoint*.",
+      "body": "An LCEL chain holds no state between steps, so a failure in step 4 of 5 means re-running steps 1–3 to get back there — and paying for their LLM calls again. A graph with a checkpointer saved the state after step 3; `invoke(None, config)` resumes at step 4. The difference is not syntax, it is *where recovery starts*.",
+      "why": "Interview phrasing: 'LangGraph gives you durable execution; LCEL gives you composition.' Recovery cost is the concrete version of that sentence."
+    },
+    {
+      "id": "2026-12-12-02",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "agent-ladder",
+      "title": "Climb the ladder by asking *what the model is allowed to decide*: nothing, the next tool, or who speaks next.",
+      "body": "In a chain the model decides only the *content* of one reply — the route is fixed. In an agent it also decides the next *action*: which tool, with what arguments, or stop. In a multi-agent system it decides *who* handles the next turn. Each rung hands the model one more decision and takes one away from your code.",
+      "why": "This is the mental model that connects all three: the same model, progressively more control flow delegated to it.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "c",
+            "label": "chain: model decides content only"
+          },
+          {
+            "id": "a",
+            "label": "agent: + decides next action"
+          },
+          {
+            "id": "m",
+            "label": "multi-agent: + decides who acts"
+          }
+        ],
+        "edges": [
+          [
+            "c",
+            "a"
+          ],
+          [
+            "a",
+            "m"
+          ]
+        ],
+        "caption": "one more decision delegated per rung"
+      }
+    },
+    {
+      "id": "2026-12-12-03",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "lcel",
+      "title": "`RunnablePassthrough.assign()` *adds* a key and keeps the rest — the LCEL way to carry the question alongside the docs it retrieved.",
+      "body": "A plain `|` replaces the whole payload with the step's output, so the question is gone by the time you need it in the prompt. `assign(docs=...)` runs the retriever on the input dict and merges the result *into* that dict. Chain two `assign`s and the final output has `question`, `docs` and `answer` together — ready to log or to evaluate.",
+      "why": "Most 'RAG chain lost the question' bugs are a missing `assign`.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_core.output_parsers import StrOutputParser\nfrom langchain_core.runnables import RunnablePassthrough\n\nchain = (\n    RunnablePassthrough.assign(docs=lambda x: retriever.invoke(x[\"question\"]))\n    | RunnablePassthrough.assign(answer=prompt | llm | StrOutputParser())\n)\nout = chain.invoke({\"question\": \"Can I cancel after 14 days?\"})\nout[\"docs\"], out[\"answer\"]   # both still here"
+      }
+    },
+    {
+      "id": "2026-12-12-04",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "send-fanout",
+      "title": "A conditional edge that returns an *empty* list of `Send`s schedules nothing — and the run ends there, silently.",
+      "body": "`add_conditional_edges('plan', fan_out)` with `fan_out` returning `[Send('worker', s) for s in subtasks]` is the standard map step. When `subtasks` is empty the function returns `[]`, no task is scheduled, and if nothing else is pending the graph finishes without ever reaching `join`. No error, no `join` node in the trace — just a run that ends after `plan`.",
+      "quiz": {
+        "question": "The planner produced zero subtasks, so `fan_out` returned `[]`. Your `join` node, which writes the final answer, never ran. Which fix is correct?",
+        "options": [
+          "Add `Send('join', {})` when the list is empty so the join still runs",
+          "Raise an exception inside `fan_out`",
+          "Add a `RetryPolicy` to the `plan` node",
+          "Set `recursion_limit` higher"
+        ],
+        "answer": 0,
+        "explain": "An empty return from a conditional edge means 'no successors', so the super-step has nothing to run and the graph ends. The fix is to route somewhere explicitly — `Send('join', ...)` or returning `'join'` — when there is nothing to fan out. Raising aborts the run; retries and recursion limits are unrelated. Test the zero-items path on every map/reduce graph."
+      }
+    },
+    {
+      "id": "2026-12-12-05",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "reducers",
+      "title": "A reducer does not have to be `operator.add`: a two-line merge gives you per-key counters that survive parallel writers.",
+      "body": "The reducer receives `(current, update)` and returns the new value — any function will do. For a `dict[str, int]` of tool-call counts, summing per key means five parallel workers can each report `{'search': 1}` and the state ends with `{'search': 5}`, not the last writer's dict. The type annotation is where the policy lives; the nodes stay oblivious.",
+      "why": "Interview follow-up to 'what is a reducer?': 'show me one that is not a list append.'",
+      "code": {
+        "lang": "python",
+        "src": "from typing import Annotated, TypedDict\n\ndef merge_counts(cur: dict[str, int], upd: dict[str, int]) -> dict[str, int]:\n    return {k: cur.get(k, 0) + upd.get(k, 0) for k in cur.keys() | upd.keys()}\n\nclass State(TypedDict):\n    tool_calls: Annotated[dict[str, int], merge_counts]\n\n# any worker: return {\"tool_calls\": {\"search\": 1}}"
+      }
+    },
+    {
+      "id": "2026-12-12-06",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "memory-store",
+      "title": "Two memories, two keys: the checkpointer is keyed by `thread_id` (this conversation); the Store is keyed by *your* namespace (this user, across conversations).",
+      "body": "A checkpoint remembers everything about one thread and nothing about any other. The Store is the opposite: `(user_id, 'preferences')` is reachable from every thread the user ever starts. Put 'what happened in this chat' in state; put 'what we learned about this person' in the Store. Mixing them is how an agent forgets a preference the moment a new thread starts.",
+      "why": "The one-sentence answer to 'how does LangGraph do long-term memory?': the Store is memory that outlives the thread."
+    },
+    {
+      "id": "2026-12-12-07",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "rag-eval",
+      "title": "DeepEval has two 'is it grounded?' metrics and they read *different fields*: `FaithfulnessMetric` reads `retrieval_context`, `HallucinationMetric` reads `context`.",
+      "body": "`retrieval_context` is what your retriever actually returned at runtime. `context` is the *ideal* ground-truth passage a labeller wrote for the test case. Faithfulness asks 'did the answer contradict what we gave the model?' Hallucination asks 'did the answer contradict what is *true*?' Same answer, two different reference texts, two different questions.",
+      "quiz": {
+        "question": "You build `LLMTestCase(input=q, actual_output=a, retrieval_context=chunks)` with no `context` field and run `HallucinationMetric`. What happens?",
+        "options": [
+          "It scores against `retrieval_context` automatically",
+          "It raises: the metric requires `context`, which is missing",
+          "It returns 1.0 because there is nothing to contradict",
+          "It falls back to `AnswerRelevancyMetric`"
+        ],
+        "answer": 1,
+        "explain": "`HallucinationMetric` needs `context` — the ground-truth passage — and errors when it is absent; it never silently reads `retrieval_context`. If you only have what the retriever returned, the right metric is `FaithfulnessMetric`. Knowing which field each metric reads is what makes a DeepEval suite trustworthy."
+      }
+    },
+    {
+      "id": "2026-12-12-08",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "mlflow-tracing",
+      "title": "A thumbs-down from your UI is one call — `mlflow.log_feedback()` — and the trace becomes a candidate for next week's regression set.",
+      "body": "Feedback is an *assessment* attached to a trace by id. `value` can be a bool, number or string, `rationale` is free text, and `source` says whether a human, an LLM judge or code produced it. Later, `search_traces()` filtered on that assessment pulls the thumbs-down traces straight into `mlflow.genai.evaluate(data=...)`.",
+      "why": "Closes the loop: production complaint → trace → labelled example, with no spreadsheet in between.",
+      "code": {
+        "lang": "python",
+        "src": "import mlflow\nfrom mlflow.entities import AssessmentSource, AssessmentSourceType\n\nmlflow.log_feedback(\n    trace_id=trace_id,\n    name=\"helpful\",\n    value=False,\n    rationale=\"answered a different question\",\n    source=AssessmentSource(source_type=AssessmentSourceType.HUMAN, source_id=\"parth\"),\n)"
+      }
+    },
+    {
+      "id": "2026-12-12-09",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "hybrid-search",
+      "title": "RRF *merges*; a cross-encoder *reads*. The reranker is the only stage that sees the query and the chunk in the same forward pass.",
+      "body": "BM25 and dense retrieval each score a chunk without looking at the query and the chunk *together* — the embedding was computed before the query existed. A cross-encoder reranker takes the pair `(query, chunk)` as one input and outputs a relevance score, so it can tell 'cancel after 14 days' from 'cancel within 14 days'. It is slow, so you run it on the fused top-20, not on the index.",
+      "why": "Three-stage retrieval — lexical + dense → fusion → rerank — is the production default, and interviewers ask what each stage adds."
+    },
+    {
+      "id": "2026-12-12-10",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "interrupt",
+      "title": "`Command(resume=x)` hands `x` back *verbatim* as the return value of `interrupt()` — the node and the client must agree on the shape.",
+      "body": "`interrupt(payload)` pauses and surfaces `payload`; on resume it *returns* whatever the client put in `Command(resume=...)`. There is no schema, no coercion. If the node does `interrupt(...)['approved']` and the client sends `resume='yes'`, the node crashes on resume — after the human already answered.",
+      "quiz": {
+        "question": "Node code: `decision = interrupt({'q': 'Approve?'}); if decision['approved']: ...`. The client resumes with `Command(resume='approve')`. What happens?",
+        "options": [
+          "LangGraph coerces the string into `{'approved': True}`",
+          "The node raises `TypeError` on resume because a `str` is not subscriptable",
+          "The interrupt fires again asking for a dict",
+          "The node skips the `if` and continues"
+        ],
+        "answer": 1,
+        "explain": "The resume value is passed through untouched, so `'approve'['approved']` raises. Define the contract once — a small Pydantic model or a plain `dict` with documented keys — and validate on the client *before* resuming. Also remember the node re-runs from its first line on resume, so the crash happens after any pre-interrupt side effects."
+      }
+    },
+    {
+      "id": "2026-12-12-11",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "guardrails",
+      "title": "An input guardrail that *ends the turn* is `@before_model(can_jump_to=['end'])`: reply with a fixed message and never call the model.",
+      "body": "The hook sees the state before the model does. Return a state update plus `jump_to='end'` and the agent loop exits with your message as the final `AIMessage` — no model call, no tool call, no tokens spent. Declaring `can_jump_to` is required so the graph wires the edge at compile time.",
+      "why": "Cheapest guardrail you can build: it runs before the expensive part and leaves a normal-looking turn in the trace.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.agents.middleware import before_model, AgentState\nfrom langchain_core.messages import AIMessage\n\n@before_model(can_jump_to=[\"end\"])\ndef block_card_numbers(state: AgentState, runtime) -> dict | None:\n    if \"card number\" in state[\"messages\"][-1].text.lower():\n        return {\"messages\": [AIMessage(\"I can't take card details here.\")],\n                \"jump_to\": \"end\"}\n    return None"
+      }
+    },
+    {
+      "id": "2026-12-12-12",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "agent-ladder",
+      "title": "Nest, don't choose: a chain runs *inside* a node, a graph runs *inside* a node of another graph, and an agent is a graph with one loop.",
+      "body": "The three are not competing frameworks. An LCEL chain is a perfectly good node function. A compiled graph is a `Runnable`, so it can be a node (subgraph) or a `@tool` of another agent. `create_agent` returns a compiled graph. So 'chains vs agents vs multi-agent' is really 'which Runnable do I put inside which?' — the API is the same at every level.",
+      "why": "Directly addresses the 'one mental model' gap: everything is a Runnable, and nesting is the only operation."
+    },
+    {
+      "id": "2026-12-12-13",
+      "bucket": "next",
+      "type": "code",
+      "topic": "overwrite-reducer",
+      "title": "`Overwrite([...])` is the clean 'start over' for `messages` — no `RemoveMessage(REMOVE_ALL_MESSAGES)` dance.",
+      "body": "Compaction used to mean returning a delete-everything marker plus the new messages, in that order. `Overwrite` says 'skip `add_messages`, this *is* the list now'. One `Overwrite` per key per super-step — two writers in the same step raise `InvalidUpdateError`, so do it from a single compaction node.",
+      "why": "Under `TranscriptChannel` an `Overwrite` that drops stored messages forks the transcript — the old history is still there for audit.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_core.messages import SystemMessage\nfrom langgraph.types import Overwrite\n\ndef compact(state):\n    summary = summarise(state[\"messages\"])          # your own call\n    return {\"messages\": Overwrite([SystemMessage(f\"Summary so far: {summary}\")])}"
+      }
+    },
+    {
+      "id": "2026-12-12-14",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "delta-channel",
+      "title": "`snapshot_frequency` is a write/read trade: rarer snapshots mean smaller checkpoints and *longer* loads.",
+      "body": "A `DeltaChannel` saves each update as a delta and, every N-th update, the full value. Loading a thread means reading the last snapshot and replaying the deltas after it. N=1 is a normal channel; N=100 (the default) replays at most 99 deltas; N=10,000 makes a cold load of a long thread a visible pause.",
+      "quiz": {
+        "question": "You raise `snapshot_frequency` from 100 to 5,000 on a `DeltaChannel` holding `messages`. Which gets *worse*?",
+        "options": [
+          "Checkpoint write size per step",
+          "Cold-load latency of a long thread",
+          "The number of messages the node can see",
+          "Reducer correctness"
+        ],
+        "answer": 1,
+        "explain": "Each checkpoint still stores one delta, so writes do not change. But a load must replay up to 4,999 deltas on top of the last snapshot, so `get_state` and resume slow down. The node always sees the full reduced value; correctness is unaffected. Tune N by how often threads are *reopened*, not by how often they are written."
+      }
+    },
+    {
+      "id": "2026-12-12-15",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "retry-vs-fallback",
+      "title": "Retry when the *same* call might succeed next time; fall back when it *cannot*. The exception class picks the layer.",
+      "body": "A 429, a timeout or a 5xx is transient — retry the same model with backoff. A context-length error, a schema rejection or a refusal is deterministic — retrying the identical request is a paid no-op; the right move is a different model, a trimmed prompt or an honest failure. Wire `with_retry(retry_if_exception_type=...)` to the first set and `ModelFallbackMiddleware(fallback_on=...)` to the second.",
+      "why": "Most 'our retries made the outage worse' stories are deterministic errors routed through the transient path."
+    },
+    {
+      "id": "2026-12-12-16",
+      "bucket": "next",
+      "type": "code",
+      "topic": "truncated-output-handling",
+      "title": "The *right* reaction to `normalized_finish_reason == 'length'` is a continuation turn: `@after_model(can_jump_to=['model'])`, append 'continue', jump back.",
+      "body": "The truncated `AIMessage` stays in history — it is real content. The hook adds a `HumanMessage` asking the model to resume exactly where it stopped and jumps to `model`, so the tool loop never sees a half-finished answer. Cap the number of continuations in state or a verbose model loops forever.",
+      "why": "Pairs with yesterday's card: now you know both the wrong reaction (treat it as done) and the right one.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.agents.middleware import after_model, AgentState\nfrom langchain_core.messages import HumanMessage\n\n@after_model(can_jump_to=[\"model\"])\ndef continue_if_cut(state: AgentState, runtime) -> dict | None:\n    last = state[\"messages\"][-1]\n    if last.response_metadata.get(\"normalized_finish_reason\") == \"length\":\n        return {\"messages\": [HumanMessage(\"Continue exactly where you stopped.\")],\n                \"jump_to\": \"model\"}\n    return None"
+      }
+    },
+    {
+      "id": "2026-12-12-17",
+      "bucket": "next",
+      "type": "code",
+      "topic": "tool-search-retrievers",
+      "title": "Swap the retriever, keep the middleware: `EmbeddingToolRetriever(k=3, score_threshold=0.3)` when users paraphrase tool names.",
+      "body": "`ToolSearchMiddleware` takes any object with `retrieve(query, tools, runtime) -> list[SearchHit]`. The built-in `EmbeddingToolRetriever` embeds tool name + description into an in-memory vector store and returns the top-k above a threshold. Every returned tool is loaded for the rest of the thread, so keep `k` small — a loaded tool costs prompt tokens on every turn after.",
+      "why": "Treat tool search like RAG: measure hit@k over tool names on a labelled set before trusting it.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.agents import create_agent\nfrom langchain.agents.middleware import EmbeddingToolRetriever, ToolSearchMiddleware\nfrom langchain_openai import OpenAIEmbeddings\n\nsearch = ToolSearchMiddleware(\n    retriever=EmbeddingToolRetriever(OpenAIEmbeddings(), k=3, score_threshold=0.3),\n    searchable_tools=[t.name for t in all_tools],\n)\nagent = create_agent(model, tools=all_tools, middleware=[search])"
+      }
+    },
+    {
+      "id": "2026-12-12-18",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "cost-attribution-tags",
+      "title": "Attribution is a `config` concern, not a prompt concern: `tags=['customer:acme']` on the *invoke* and every child span inherits it.",
+      "body": "Tags and metadata set on the top-level `config` propagate to every nested run — the model calls, the tool calls, the subgraphs. One `config={'tags': [f'customer:{cid}'], 'metadata': {'request_id': rid}}` at the API boundary gives LangSmith a filter across all spans, and the cost view groups by it. Put the dimensions you will *group by* in `tags`; put the per-request id in `metadata`.",
+      "why": "You cannot attribute spend after the fact if the runs were never tagged — this line is what makes the dashboard possible.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "i",
+            "label": "graph.invoke(config={tags, metadata})"
+          },
+          {
+            "id": "g",
+            "label": "graph run"
+          },
+          {
+            "id": "m",
+            "label": "model calls"
+          },
+          {
+            "id": "t",
+            "label": "tool calls + subgraphs"
+          },
+          {
+            "id": "d",
+            "label": "LangSmith: group cost by tag"
+          }
+        ],
+        "edges": [
+          [
+            "i",
+            "g"
+          ],
+          [
+            "g",
+            "m"
+          ],
+          [
+            "g",
+            "t"
+          ],
+          [
+            "m",
+            "d"
+          ],
+          [
+            "t",
+            "d"
+          ]
+        ],
+        "caption": "tags flow down · cost rolls up"
+      }
+    },
+    {
+      "id": "2026-12-12-19",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "transcript-channel",
+      "title": "An edit *below the head* forks the transcript: the new one shares entries 1..k, then diverges — and the old transcript is never rewritten.",
+      "body": "Appends extend the current transcript in place. A `RemoveMessage`, an `Overwrite` or an `update_state` that touches a stored message cannot edit an append-only log, so the channel creates a fork: `parent_transcript_id` plus `fork_seq=k`, sharing the first k entries. The checkpoint now points at the fork. Old checkpoints still point at the original, so time travel keeps working.",
+      "why": "Why `TranscriptChannel` can be append-only *and* support edits: edits are forks, not rewrites.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "t1",
+            "label": "T1: m1 m2 m3 m4"
+          },
+          {
+            "id": "e",
+            "label": "RemoveMessage(m3)"
+          },
+          {
+            "id": "t2",
+            "label": "T2 (parent T1, fork_seq 2): m1 m2 m4"
+          },
+          {
+            "id": "c",
+            "label": "checkpoint → (T2, head 3)"
+          }
+        ],
+        "edges": [
+          [
+            "t1",
+            "e"
+          ],
+          [
+            "e",
+            "t2"
+          ],
+          [
+            "t2",
+            "c"
+          ]
+        ],
+        "caption": "T1 untouched · old checkpoints still resolve"
+      }
+    },
+    {
+      "id": "2026-12-12-20",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "indexed-add-messages",
+      "title": "O(1) id lookup changes what is *cheap*: 'edit the last tool result' is now an index hit, not a scan of 10k messages.",
+      "body": "Before 1.3.2, `add_messages` rebuilt an `id → position` map on every call, so each append on a long thread was O(n) — and a `RemoveMessage` or in-place edit paid the same. With the cache kept across super-steps, a 10k-message thread appends and edits in constant time; only a list that *shrank* or was overwritten triggers a rebuild. Design consequence: per-step message edits are no longer something to avoid on long threads.",
+      "why": "The same release made `stream_mode='messages'` incremental — both are 'stop re-reading the whole list every step'."
+    },
+    {
+      "id": "2026-12-12-21",
+      "bucket": "next",
+      "type": "code",
+      "topic": "fallback-on-predicate",
+      "title": "`fallback_on` takes exception *types* or a *predicate* — fall back on rate limits only, and let a bad request fail on the first model.",
+      "body": "The default is `(Exception,)`: every error moves to the next model, including ones the next model will reproduce (schema rejection, context too long). Pass a tuple of transient exception types, or a callable that inspects the error, and the fallback only fires where it can help. A deterministic error now surfaces once, from the model you meant to use.",
+      "why": "Fallback is retry's sibling: both must be gated by *which* error, or they just multiply cost.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.agents.middleware import ModelFallbackMiddleware\nfrom openai import RateLimitError, APITimeoutError\n\nfallback = ModelFallbackMiddleware(\n    \"anthropic:claude-sonnet-4-5\",\n    fallback_on=(RateLimitError, APITimeoutError),\n)\n# predicate form: fallback_on=lambda e: getattr(e, \"status_code\", 0) in (429, 503)"
+      }
+    },
+    {
+      "id": "2026-12-12-22",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "jump-to-pending-tools",
+      "title": "Before 1.6.0, `jump_to='tools'` re-dispatched *every* call on the last `AIMessage` — in a HITL flow that is a double side effect waiting to happen.",
+      "body": "The tool node used to look at the last `AIMessage` and run all its tool calls, regardless of which already had a `ToolMessage`. With HITL, a rejected call has a synthetic `ToolMessage` saying 'rejected' — and the old dispatch ran it anyway. 1.6.0 dispatches only calls with no matching `ToolMessage`, one `Send` per pending call.",
+      "quiz": {
+        "question": "Last `AIMessage` has calls `refund(a)` and `refund(b)`. The reviewer approved `a` (ran, `ToolMessage` exists) and rejected `b` (synthetic rejection `ToolMessage` exists). A hook then returns `jump_to='tools'`. In langchain 1.6.0, what runs?",
+        "options": [
+          "Both `a` and `b` again",
+          "Only `b`, because it was rejected",
+          "Nothing — both calls already have a `ToolMessage`",
+          "Only `a`, because it was approved"
+        ],
+        "answer": 2,
+        "explain": "'Pending' means 'no `ToolMessage` with this `tool_call_id`'. Both calls have one, so the tool node has nothing to dispatch and control returns to the model. Before 1.6.0 both would have re-run — refunding `a` twice and executing the rejected `b`. Always check `tool_call_id` coverage, never 'the last AIMessage had tool calls'."
+      }
+    },
+    {
+      "id": "2026-12-12-23",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "require-finish-signal",
+      "title": "`IncompleteStreamError` is raised at the *end* of the stream — every token before it has already reached the user.",
+      "body": "The finish signal is the last thing a provider sends, so the only moment the client *knows* the stream died is after yielding everything it got. Your UI has already rendered the half-answer. Handle it in one of two ways: buffer and only commit on success (simple, loses streaming), or stream and on the error mark the message 'incomplete' and retry into the same bubble. Persisting the partial as a finished `AIMessage` is the bug.",
+      "why": "The error makes truncation *visible*; what you do in the `except` decides whether users see it."
+    },
+    {
+      "id": "2026-12-12-24",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "eval-pr-gating",
+      "title": "A gate blocks on *any* tracked metric going down — a prompt change that lifts correctness and drops tool accuracy is a regression, not a trade.",
+      "body": "The eval report on a prompt PR is a vector, not a number: correctness, faithfulness, tool-call accuracy, latency, cost. 'Overall improved' hides the user segment that got worse. The gating rule is per metric against the baseline experiment, with an explicit override that names the metric being sacrificed and why.",
+      "quiz": {
+        "question": "A PR edits the system prompt. CI's eval report: correctness 0.91 → 0.93, tool-call accuracy 0.88 → 0.79, latency unchanged. What should the gate do?",
+        "options": [
+          "Pass — the headline metric improved",
+          "Pass if the author approves their own PR",
+          "Block — a tracked metric regressed beyond threshold; investigate the 9-point drop first",
+          "Pass, but open a ticket to look at tool accuracy next sprint"
+        ],
+        "answer": 2,
+        "explain": "A 9-point drop in tool-call accuracy almost certainly means the new prompt changed *when* the model calls tools — a behaviour change that the correctness metric cannot see. Block, look at the failing trajectories, and either fix the prompt or record a deliberate, reviewed trade-off. Gates exist precisely so 'the main number went up' is not sufficient."
+      }
+    },
+    {
+      "id": "2026-12-12-25",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "v3-streaming-deprecated",
+      "title": "langgraph 1.3.3 (Dec 12): `stream_events(version='v3')` and `transformers` are deprecated — gone in 1.4.0. The replacement is `stream()` with `stream_mode` and `version='v2'`.",
+      "body": "The v3 event protocol was marked experimental since it shipped; 1.3.3 turns the `@beta` into a `LangGraphDeprecatedSinceV13` warning on every call, including on `RemoteGraph`. Everything v3 offered — token streaming, per-node updates, custom events — is covered by passing a list to `stream_mode`. Migrate now while it is a warning, not a crash.",
+      "why": "If your UI depends on v3 event shapes, 1.4.0 is a hard break; the migration guide is linked from the warning.",
+      "code": {
+        "lang": "python",
+        "src": "# before (warns in 1.3.3, removed in 1.4.0)\nfor ev in graph.stream_events(inp, config, version=\"v3\"):\n    ...\n\n# after\nfor mode, chunk in graph.stream(\n    inp, config, stream_mode=[\"messages\", \"updates\", \"custom\"], version=\"v2\"\n):\n    ..."
+      },
+      "source": "https://pypi.org/project/langgraph/1.3.3/"
+    },
+    {
+      "id": "2026-12-12-26",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "threads-stream-deprecated",
+      "title": "langgraph-sdk 0.4.17 (Dec 12): `client.threads.stream()` is deprecated (removed in 0.5.0) — three narrower calls replace it.",
+      "body": "The one-size thread session split by *intent*: `runs.stream()` starts a run and streams it; `runs.join_stream()` rejoins one run's stream after a disconnect; `threads.join_stream()` follows every run on a thread, including queued follow-ups. Each maps to one server endpoint, which is what the thread-centric session was hiding.",
+      "why": "Pick by what the client is doing — start, rejoin, or watch — and the reconnect story becomes obvious.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "old",
+            "label": "threads.stream()  ✗ deprecated"
+          },
+          {
+            "id": "a",
+            "label": "runs.stream(): start + stream one run"
+          },
+          {
+            "id": "b",
+            "label": "runs.join_stream(): rejoin one run"
+          },
+          {
+            "id": "c",
+            "label": "threads.join_stream(): follow all runs on a thread"
+          }
+        ],
+        "edges": [
+          [
+            "old",
+            "a"
+          ],
+          [
+            "old",
+            "b"
+          ],
+          [
+            "old",
+            "c"
+          ]
+        ],
+        "caption": "DeprecationWarning now · removed in langgraph-sdk 0.5.0"
+      },
+      "source": "https://pypi.org/project/langgraph-sdk/0.4.17/"
+    },
+    {
+      "id": "2026-12-12-27",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "transcript-conflict-fork",
+      "title": "langgraph 1.3.3: two runs appending to the same `TranscriptChannel` thread no longer collide — the second save gets `TranscriptConflictError` and its appends move onto a *fork*.",
+      "body": "Both runs loaded the same transcript head and wrote the same sequence numbers; the saver rejects the second `put`. The new `TranscriptForks` helper catches that, moves the run's appends onto a fork sharing the prefix, and retries the same checkpoint id. Both runs finish; the thread's latest checkpoint is whichever saved last; the other run's messages stay in history — the same outcome `add_messages` already gave you on a plain list.",
+      "why": "Double-texting and background runs on one thread are the normal case for persistent agents; this is what makes the append-only storage safe for them.",
+      "source": "https://pypi.org/project/langgraph/1.3.3/"
+    },
+    {
+      "id": "2026-12-12-28",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "checkpoint-save-failure-stop",
+      "title": "langgraph 1.3.3: the *first* failed async checkpoint save now stops the run — `tick()` raises it instead of starting another step.",
+      "body": "With `durability='async'` the save runs in the background while the next step executes. Before 1.3.3 a failed save was logged and the graph kept going, producing steps whose parents were never persisted — a resume would land on a checkpoint that does not exist. Now each save waits for the previous one; once one fails, every later save fails with the same error and the loop raises at the next tick.",
+      "quiz": {
+        "question": "Postgres goes away mid-run under `durability='async'`. In 1.3.3, what does the run do?",
+        "options": [
+          "Finishes normally; the missing checkpoints are rewritten on the next invoke",
+          "Silently switches to `durability='sync'` for the rest of the run",
+          "Raises the save error at the next step instead of continuing on unsaved state",
+          "Retries the save forever"
+        ],
+        "answer": 2,
+        "explain": "A step computed on top of an unsaved checkpoint cannot be resumed, so continuing only manufactures more unrecoverable work. 1.3.3 records the first save failure and raises it at the next `tick()`. Your job: catch it at the API boundary, surface a retryable error, and let the client resume from the last checkpoint that *did* save."
+      },
+      "source": "https://pypi.org/project/langgraph/1.3.3/"
+    },
+    {
+      "id": "2026-12-12-29",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "finish-signal-default-scope",
+      "title": "langchain-openai 1.8.9 / langchain-anthropic 1.9.1 (Dec 11–12): `require_finish_signal` now defaults to *on* — but only when you talk to OpenAI's or Anthropic's own API (directly or via the LangSmith gateway).",
+      "body": "Both providers always end a complete stream with a finish marker, so an unfinished stream is safe to call an error there. OpenAI-compatible servers behind a custom `base_url`, a custom `client`, or a subclass with its own client may never send one, so for those the default is *off* and silence stays silent. Set the flag explicitly if your proxy does send finish events.",
+      "why": "A 'tighten the default without breaking vLLM users' change — and a reminder that defaults can depend on *where* the request goes.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_openai import ChatOpenAI\n\nChatOpenAI(model=\"gpt-5\")                                  # finish signal required\nChatOpenAI(model=\"qwen3\", base_url=\"http://vllm:8000/v1\")  # not required by default\nChatOpenAI(model=\"qwen3\", base_url=\"http://vllm:8000/v1\",\n           require_finish_signal=True)                     # opt in if your server sends one"
+      },
+      "source": "https://pypi.org/project/langchain-openai/1.8.9/"
+    },
+    {
+      "id": "2026-12-12-30",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "otlp-decompression-limit",
+      "title": "MLflow 3.18.1 (Dec 9): `POST /v1/traces` now rejects bodies over `MLFLOW_OTLP_MAX_DECOMPRESSED_TRACE_SIZE` (default 100 MB *after* decompression) with HTTP 413.",
+      "body": "OTLP exporters gzip their payloads, and a few kilobytes of compressed JSON can expand to gigabytes — a decompression bomb against your tracking server, deliberate or an accidental span with a huge attachment. The limit bounds memory per request. If a legitimate batch trips it, lower the exporter's batch size or offload large tool outputs instead of raising the cap.",
+      "why": "Production hardening for the trace-ingest path — the same shape as the body-size limits you already set on your own APIs.",
+      "source": "https://pypi.org/project/mlflow/3.18.1/"
+    }
+  ]
+}
