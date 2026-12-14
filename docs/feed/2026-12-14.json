@@ -1,0 +1,585 @@
+{
+  "date": "2026-12-14",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-12-14-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "Ask 'how do I add a step?' In a chain you insert into the pipe and everything after it shifts. In a graph you `add_node` and *rewire two edges* — nothing else moves.",
+      "body": "An LCEL chain is positional: `a | b | c` means b's input is a's output, so inserting `x` between them changes what b receives. A graph is addressed by name: `add_node('x', fn)` plus `add_edge('a','x')` and `add_edge('x','b')` leaves every other node's contract untouched. That is why a graph grows to twenty nodes without a rewrite and a chain rarely gets past five.",
+      "why": "Interview phrasing: 'chains compose by position, graphs compose by name.' The second scales; the first is faster to write."
+    },
+    {
+      "id": "2026-12-14-02",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "agent-ladder",
+      "title": "Each rung owns a different *context window*: a chain has one prompt you built, an agent has a `messages` list that grows every loop, multi-agent gives each worker its *own* window on purpose.",
+      "body": "A chain's context is whatever you formatted into the prompt — bounded, predictable. An agent appends every tool result to `messages`, so the window grows until summarisation or offloading steps in. Multi-agent exists largely to *reset* that: a supervisor hands a worker a short brief, the worker burns its own window on tool calls, and only its final answer comes back. Context isolation, not intelligence, is the main reason to split.",
+      "why": "This is the mental model that ties the three together: climb a rung when the window below it is full. It also answers 'why not one big agent?' — because its context fills.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "c",
+            "label": "chain: one prompt, you fill it"
+          },
+          {
+            "id": "a",
+            "label": "agent: messages grow per loop"
+          },
+          {
+            "id": "m",
+            "label": "multi-agent: a fresh window per worker"
+          }
+        ],
+        "edges": [
+          [
+            "c",
+            "a"
+          ],
+          [
+            "a",
+            "m"
+          ]
+        ],
+        "caption": "climb when the window below is full"
+      }
+    },
+    {
+      "id": "2026-12-14-03",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "node-retry-policy",
+      "title": "`RetryPolicy` lives on the *node*, and `retry_on=` picks the exception — retry the flaky HTTP call, never the `ValueError` that means your code is wrong.",
+      "body": "`add_node(..., retry_policy=RetryPolicy(...))` re-runs just that node, with exponential backoff, and only for the exception types you name. The checkpoint is written after the node succeeds, so a retried node never double-writes state. Leave `retry_on` at its default and LangGraph retries a sensible set of transient errors; name it and you choose.",
+      "why": "Interviewers ask 'where do retries belong?' The answer is: at the layer whose failure is transient. A node that calls an API is that layer.",
+      "code": {
+        "lang": "python",
+        "src": "import httpx\nfrom langgraph.graph import StateGraph\nfrom langgraph.types import RetryPolicy\n\ndef fetch(state):\n    r = httpx.get(state[\"url\"], timeout=5)\n    r.raise_for_status()\n    return {\"html\": r.text}\n\ng = StateGraph(State)\ng.add_node(\"fetch\", fetch, retry_policy=RetryPolicy(max_attempts=3,\n    initial_interval=0.5, backoff_factor=2.0, retry_on=httpx.HTTPError))"
+      }
+    },
+    {
+      "id": "2026-12-14-04",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "command-object",
+      "title": "A node that must *write* state and *choose* the next node does both in one `Command` — no conditional edge, no router function.",
+      "body": "`Command(update={...}, goto='name')` is a node return value: the update is applied through the reducers, then control jumps to `goto`. Annotate the node `-> Command[Literal['a','b']]` so the graph can validate and draw the possible destinations. Conditional edges still exist for routing that does not need to write state.",
+      "quiz": {
+        "question": "Node `grade` must store `score` in state *and* send the run to `rewrite` if the score is low, else to `answer`. Which is the single-return approach?",
+        "options": [
+          "Return `{'score': s}` and add a conditional edge that re-reads `score`",
+          "Return `Command(update={'score': s}, goto='rewrite' if s < 0.5 else 'answer')`",
+          "Return `Send('rewrite', {'score': s})`",
+          "Set `state['next'] = 'rewrite'` and return nothing"
+        ],
+        "answer": 1,
+        "explain": "`Command` carries both the state write and the jump, so the decision lives next to the data that drives it. Option 0 works but splits one decision across two functions. `Send` starts a *new* parallel worker with its own payload — fan-out, not routing. Option 3 mutates state in place, which LangGraph ignores: only the returned update is applied."
+      }
+    },
+    {
+      "id": "2026-12-14-05",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "tool-artifacts",
+      "title": "`response_format='content_and_artifact'`: the model reads a one-line summary, your code gets the full rows — same tool, two audiences.",
+      "body": "A tool returns a tuple `(content, artifact)`. `content` becomes the `ToolMessage.content` the model sees; `artifact` rides on `ToolMessage.artifact` and never enters the prompt. Downstream nodes read it from `messages[-1].artifact`. It is the cheapest form of context offloading: nothing to store, nothing to fetch.",
+      "why": "A 10k-row SQL result in the prompt is a token bill and a hallucination risk. The model needs '312 rows, columns x,y'; your chart needs the rows.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_core.tools import tool\n\n@tool(response_format=\"content_and_artifact\")\ndef run_sql(query: str) -> tuple[str, list[dict]]:\n    \"\"\"Run a read-only SQL query. Returns a short summary.\"\"\"\n    rows = db.execute(query)\n    return f\"{len(rows)} rows, first: {rows[:1]}\", rows\n\nmsg = run_sql.invoke({\"name\": \"run_sql\", \"id\": \"call_1\",\n                      \"type\": \"tool_call\", \"args\": {\"query\": \"select 1\"}})\nmsg.content    # what the model sees\nmsg.artifact   # the full rows, for your code"
+      }
+    },
+    {
+      "id": "2026-12-14-06",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "mlflow-make-judge",
+      "title": "`make_judge` is a scorer from a *template*: `{{ inputs }}` and `{{ outputs }}` are the only variables, and the judge is callable on its own before it joins an `evaluate` run.",
+      "body": "Write the instructions in plain language, reference the request and response by the reserved `{{ inputs }}` / `{{ outputs }}` names (optionally `{{ expectations }}`), and MLflow builds a scorer. Call it directly on one example to tune the wording, then pass it in `scorers=[...]` or register it as an online scorer. The returned `Feedback` carries `value` and a `rationale`.",
+      "why": "A judge you can call like a function is a judge you can unit-test against five labelled examples before it grades a thousand.",
+      "code": {
+        "lang": "python",
+        "src": "from mlflow.genai.judges import make_judge\n\ntone = make_judge(\n    name=\"tone\",\n    instructions=(\"Does {{ outputs }} answer {{ inputs }} politely, \"\n                  \"with no jargon? Answer 'pass' or 'fail'.\"),\n    model=\"openai:/gpt-5-mini\",\n)\nfb = tone(inputs={\"q\": \"Can I get a refund?\"},\n          outputs={\"a\": \"Nope.\"})\nprint(fb.value, fb.rationale)"
+      }
+    },
+    {
+      "id": "2026-12-14-07",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langsmith-dataset-splits",
+      "title": "A split is a *tag on an example*, not a second dataset: `dev` is where you tune, `test` is what the release gate sees, and the same `evaluate` call takes either by name.",
+      "body": "`client.update_dataset_splits(dataset_id=..., split_name='test', example_ids=[...])` labels examples; `client.list_examples(dataset_name=..., splits=['dev'])` feeds `evaluate(data=...)`. Tune prompts against `dev` all week; let CI run `test` once per PR. The moment you look at `test` failures to tweak a prompt, it has become `dev`.",
+      "why": "Expedia's eval write-up (Dec 11) calls the held-out test split 'the source of truth for a release decision' — the whole gate depends on never tuning against it."
+    },
+    {
+      "id": "2026-12-14-08",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "store-ttl",
+      "title": "Store TTL is set in *minutes*, and `refresh_on_read=True` turns it into 'forget what nobody uses' instead of 'forget everything after N minutes'.",
+      "body": "`InMemoryStore(ttl={'default_ttl': 60*24*30, 'refresh_on_read': True})` keeps an item for thirty days *since it was last read*. A memory the agent keeps retrieving lives forever; one it never touches expires on its own. Per-item `put(..., ttl=)` overrides the default; `ttl=None` pins it. On Postgres the sweeper runs in the background; in-memory it needs `start_ttl_sweeper()`.",
+      "why": "'How do you stop long-term memory growing without bound?' — refresh-on-read TTL is the one-line answer, and it also implements 'right to be forgotten' passively."
+    },
+    {
+      "id": "2026-12-14-09",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "model-routing-for-cost",
+      "title": "A router is a *paid classifier call*: it saves money only when a real share of traffic can go to the cheap model. Route 100% to the expensive one and you have added cost.",
+      "body": "Every routed request costs the classifier plus the chosen model. If 95% of requests need the strong model anyway, the classifier overhead is pure loss. Measure the achievable cheap-model share on a traffic sample *before* building the router — and measure quality on both halves separately, because a cheap-model failure is invisible in the average.",
+      "quiz": {
+        "question": "You add a router that sends 'simple' requests to a small model. A week later the bill went *up* 6%. Which is the most likely cause?",
+        "options": [
+          "The small model is slower, so users retry more",
+          "Almost every request was classified as hard, so the classifier cost was added on top of the strong model on nearly all traffic",
+          "Routing disables prompt caching",
+          "The classifier runs on the strong model"
+        ],
+        "answer": 1,
+        "explain": "A router's saving is (cheap share) × (price gap) minus classifier cost. When the cheap share is near zero, only the cost remains. Option 3 would also hurt, but a classifier is normally a small model — check the share first. LangChain's own Robin agent only saved 42% because ~70% of threads could go to the cheaper model."
+      }
+    },
+    {
+      "id": "2026-12-14-10",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "node-caching",
+      "title": "`CachePolicy` on a node + `cache=` on compile: the same input skips the node for `ttl` seconds — embeddings, doc parsing and deterministic tools stop being paid twice.",
+      "body": "The cache key is a hash of the node's input by default (override with `key_func`). A cache hit returns the stored output and the step shows as cached in the stream. It is per *node*, so you can cache `embed` and leave `llm` uncached in the same graph.",
+      "why": "Re-running an eval dataset ten times (pass^k) re-embeds the same questions ten times unless the embed node is cached — node caching is what makes multi-run evals affordable.",
+      "code": {
+        "lang": "python",
+        "src": "from langgraph.graph import StateGraph\nfrom langgraph.cache.memory import InMemoryCache\nfrom langgraph.types import CachePolicy\n\ng = StateGraph(State)\ng.add_node(\"embed\", embed, cache_policy=CachePolicy(ttl=3600))\ng.add_node(\"llm\", call_model)          # not cached\ngraph = g.compile(cache=InMemoryCache())"
+      }
+    },
+    {
+      "id": "2026-12-14-11",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "runtime-context",
+      "title": "`context_schema=` is *typed, read-only config*: it rides on the invoke, never into state, and a node reads it as `runtime.context.tier`.",
+      "body": "State is what the graph *changes*; context is what the caller *knows* — user id, plan tier, feature flags. Declare a dataclass as `context_schema`, pass an instance with `invoke(..., context=Ctx(...))`, and any node or tool that takes a `runtime: Runtime[Ctx]` parameter gets it. It is not checkpointed, so a resumed run must pass it again.",
+      "why": "Putting `user_id` in state is the classic mistake: it gets persisted, it shows up in every snapshot, and a node can overwrite it. Context cannot be overwritten.",
+      "code": {
+        "lang": "python",
+        "src": "from dataclasses import dataclass\nfrom langgraph.graph import StateGraph\nfrom langgraph.runtime import Runtime\n\n@dataclass\nclass Ctx:\n    user_id: str\n    tier: str = \"free\"\n\ndef plan(state, runtime: Runtime[Ctx]):\n    return {\"k\": 10 if runtime.context.tier == \"pro\" else 3}\n# StateGraph(State, context_schema=Ctx) ... .invoke(inp, context=Ctx(\"u1\", \"pro\"))"
+      }
+    },
+    {
+      "id": "2026-12-14-12",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "mlflow-search-traces",
+      "title": "`search_traces` filters use *prefixes*: `tags.` for what you stamped, `attributes.` for what MLflow recorded — mixing them up returns nothing, not an error.",
+      "body": "`mlflow.search_traces(filter_string=\"tags.customer = 'acme' AND attributes.status = 'ERROR'\")` is the production debugging query. `attributes.timestamp_ms`, `attributes.execution_time_ms` and `attributes.status` are MLflow's; anything you set with `update_current_trace(tags=...)` is under `tags.`. Equality uses a single `=`.",
+      "quiz": {
+        "question": "Find every failed trace for customer `acme` in the last hour. Which `filter_string` is correct?",
+        "options": [
+          "`tag.customer == 'acme' AND status == 'ERROR'`",
+          "`tags.customer = 'acme' AND attributes.status = 'ERROR' AND attributes.timestamp_ms > <one_hour_ago_ms>`",
+          "`metadata.customer = 'acme' AND attributes.status = 'FAILED'`",
+          "`tags.customer = 'acme' AND error = true`"
+        ],
+        "answer": 1,
+        "explain": "The prefixes are `tags.` and `attributes.` (plural), the operator is `=`, and the status value is `ERROR`. Option 2 looks plausible but trace status is `OK`/`ERROR`/`IN_PROGRESS`, and request metadata is filtered via `metadata.` only for what you logged as metadata, not tags. A wrong prefix silently matches zero traces — so test the filter on a trace you know exists."
+      }
+    },
+    {
+      "id": "2026-12-14-13",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "state-of-agent-engineering-2027",
+      "title": "The survey's *other* headline: **33%** name security and compliance as the barrier to deploying agents — ahead of model quality. The blocker is who the agent *is*, not what it knows.",
+      "body": "An agent that can call tools is a principal: it needs an identity, scoped credentials, an audit trail and a kill switch. That is exactly the surface the recent LangSmith work targets — agent tokens with a `sub` claim, Agent Auth for per-user tool sign-in, trace privacy controls, and `confirm: true` on destructive MCP tools. The 1,100-engineer survey says the teams that solved evals are now stuck on this.",
+      "why": "Interview question in 2027: 'how do you deploy an agent safely?' Answer in four words — identity, scope, audit, interrupt — then name one mechanism for each.",
+      "source": "https://www.langchain.com/blog/december-2026-langchain-newsletter"
+    },
+    {
+      "id": "2026-12-14-14",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "state-of-agent-engineering-2027",
+      "title": "Closing the 87% → 12% gap is one loop: an offline score tells you the *release* was fine; only online scoring plus an annotation queue tells you *production* still is.",
+      "body": "87% of companies run evals; 12% are very confident they would catch a production regression. The missing pieces are the right half of this loop: sample live traces with the same evaluators, alert on a sustained drop, send low scorers to an annotation queue, and promote confirmed failures into the dataset so the next release is gated on them.",
+      "why": "Every box here is a LangSmith or MLflow primitive you already know — online evaluator rules, alerts, annotation queues, dataset splits. The gap is wiring, not tooling.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "d",
+            "label": "dataset eval (release gate)"
+          },
+          {
+            "id": "s",
+            "label": "ship"
+          },
+          {
+            "id": "p",
+            "label": "prod traces"
+          },
+          {
+            "id": "o",
+            "label": "online eval sample"
+          },
+          {
+            "id": "q",
+            "label": "annotation queue"
+          },
+          {
+            "id": "x",
+            "label": "new examples"
+          }
+        ],
+        "edges": [
+          [
+            "d",
+            "s"
+          ],
+          [
+            "s",
+            "p"
+          ],
+          [
+            "p",
+            "o"
+          ],
+          [
+            "o",
+            "q"
+          ],
+          [
+            "q",
+            "x"
+          ],
+          [
+            "x",
+            "d"
+          ]
+        ],
+        "caption": "87% have the first box; 12% trust the loop"
+      },
+      "source": "https://www.langchain.com/blog/december-2026-langchain-newsletter"
+    },
+    {
+      "id": "2026-12-14-15",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "run-ending-error",
+      "title": "Three ways a tool can *stop* an agent: return a value (the loop continues), raise `RunEndingError` (the run ends, cleanly), or raise anything else (the run fails). Pick by who should hear about it.",
+      "body": "A normal return hands control back to the model for another turn — wrong when 'hand-off complete' means there is nothing left to say. `RunEndingError` (Managed Agents 0.11.0) ends the run with a *success* status and no fabricated final answer. A plain exception ends it as a failure, pages someone, and shows red in traces. The tool author chooses the exit, not the model.",
+      "why": "Without a clean stop, agents invent a closing message — 'I have handed this to the team!' — after the hand-off tool already posted. That double message is the bug this fixes.",
+      "source": "https://docs.langchain.com/langsmith/javascript/managed-agents-changelog"
+    },
+    {
+      "id": "2026-12-14-16",
+      "bucket": "next",
+      "type": "code",
+      "topic": "run-ending-error",
+      "title": "The open-source equivalent: a tool that returns `Command(goto=END)` — the `ToolMessage` is written, the model is *not* called again.",
+      "body": "In LangGraph a tool may return a `Command`. Set `goto=END` and put the `ToolMessage` in `update` so the transcript stays valid (every `tool_call_id` still gets its reply). `InjectedToolCallId` hands you the id without exposing it to the model. The run ends with the tool's summary as the last message.",
+      "why": "Interview-ready contrast: `RunEndingError` is the managed runtime's version; `Command(goto=END)` is how you do it in your own graph. Same intent, two APIs.",
+      "code": {
+        "lang": "python",
+        "src": "from typing import Annotated\nfrom langchain_core.messages import ToolMessage\nfrom langchain_core.tools import tool, InjectedToolCallId\nfrom langgraph.graph import END\nfrom langgraph.types import Command\n\n@tool\ndef hand_off_complete(summary: str,\n        tool_call_id: Annotated[str, InjectedToolCallId]) -> Command:\n    \"\"\"Call once a human owns the task. Ends the run.\"\"\"\n    return Command(goto=END, update={\"messages\": [\n        ToolMessage(summary, tool_call_id=tool_call_id)]})"
+      }
+    },
+    {
+      "id": "2026-12-14-17",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "quiet-reply-line",
+      "title": "Silence is an *output class*: a `[quiet]` line says 'I ran, I checked, nothing to say' — the trace exists, the Slack message does not.",
+      "body": "Always-on agents run on heartbeats and schedules, so most turns find nothing new. Posting 'no updates' every ten minutes trains humans to mute the channel; skipping the run loses the evidence that it checked. The `[quiet]` convention (Managed Agents 0.11.0) separates the two: the run completes and is traced, the channel stays silent. Your own graphs can do the same with a `should_post` flag checked by the delivery node.",
+      "why": "This is the persistent-agents pillar 'always-on' made practical: an agent that is always running must be *usually quiet*.",
+      "source": "https://docs.langchain.com/langsmith/javascript/managed-agents-changelog"
+    },
+    {
+      "id": "2026-12-14-18",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "quiet-reply-line",
+      "title": "The quiet decision belongs to the *model*, the enforcement to the *runtime*: the model knows whether the finding matters; the runtime knows how to not post.",
+      "body": "If the runtime decided (e.g. 'suppress messages under 20 chars') it would swallow real one-word alerts. If the model merely wrote 'nothing to report' the runtime would still post it. The split — model emits a marker, runtime honours it — is the pattern; the literal `[quiet]` string is just one encoding.",
+      "quiz": {
+        "question": "A heartbeat agent checks a PR for new review comments every 10 minutes. This run finds none. Which ending is correct?",
+        "options": [
+          "Post 'No new comments since last check' so the team sees it is alive",
+          "End with a `[quiet]` line: the run is traced, nothing is posted",
+          "Raise an error so the run is skipped from the thread",
+          "Do not start the run at all when the last check was recent"
+        ],
+        "answer": 1,
+        "explain": "Option 0 is 144 messages a day of nothing. Option 2 turns a non-event into a failure in every alerting dashboard. Option 3 breaks the heartbeat contract and leaves no trace that the check happened. The quiet reply keeps the evidence (a completed, traced run) and drops the noise."
+      },
+      "source": "https://docs.langchain.com/langsmith/javascript/managed-agents-changelog"
+    },
+    {
+      "id": "2026-12-14-19",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "slack-interrupt-cards",
+      "title": "A Slack card is just an `interrupt()` with a *renderer*: the node pauses, the Channel Service draws buttons from the payload, and the click comes back as `Command(resume=...)`.",
+      "body": "Nothing about human-in-the-loop changed: the node still calls `interrupt(payload)`, the checkpoint still holds the thread, resume is still a `Command`. What is new (Managed Agents 0.11.1) is a renderer that understands a payload shape — buttons, forms — and a channel that maps a click to the resume value. Your approval UI in a web app is the same loop with a different renderer.",
+      "why": "If you can explain this diagram you can explain *every* HITL integration: interrupt → render → human → resume. Only the middle two boxes change per channel.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "n",
+            "label": "node: interrupt(payload)"
+          },
+          {
+            "id": "s",
+            "label": "Agent Server pauses thread"
+          },
+          {
+            "id": "c",
+            "label": "Channel renders card"
+          },
+          {
+            "id": "h",
+            "label": "human clicks"
+          },
+          {
+            "id": "r",
+            "label": "Command(resume=click)"
+          },
+          {
+            "id": "b",
+            "label": "node resumes"
+          }
+        ],
+        "edges": [
+          [
+            "n",
+            "s"
+          ],
+          [
+            "s",
+            "c"
+          ],
+          [
+            "c",
+            "h"
+          ],
+          [
+            "h",
+            "r"
+          ],
+          [
+            "r",
+            "b"
+          ]
+        ],
+        "caption": "only the two middle boxes are Slack-specific"
+      },
+      "source": "https://docs.langchain.com/langsmith/javascript/managed-agents-changelog"
+    },
+    {
+      "id": "2026-12-14-20",
+      "bucket": "next",
+      "type": "code",
+      "topic": "slack-interrupt-cards",
+      "title": "Shape the interrupt payload for a *renderer*, not a reader: a `kind`, a `title`, and `fields` with types — then the same node works in Slack, a web form and a CLI.",
+      "body": "`interrupt()` accepts any JSON-serialisable value, so give it structure a UI can draw: button options, a free-text note, which fields are optional. The resume value mirrors the fields. Keep the node's branch on the resume dict so the renderer never contains business logic.",
+      "why": "A payload of `'Approve this refund?'` forces every channel to parse English. A typed payload lets you swap Slack for a web app with zero node changes.",
+      "code": {
+        "lang": "python",
+        "src": "from langgraph.types import interrupt, Command\n\ndef approve(state):\n    reply = interrupt({\n        \"kind\": \"form\",\n        \"title\": f\"Refund £{state['amount']}?\",\n        \"fields\": [{\"name\": \"decision\", \"type\": \"buttons\",\n                    \"options\": [\"approve\", \"reject\"]},\n                   {\"name\": \"note\", \"type\": \"text\", \"optional\": True}]})\n    ok = reply[\"decision\"] == \"approve\"\n    return {\"status\": \"approved\" if ok else \"rejected\", \"note\": reply.get(\"note\")}\n# resume: graph.invoke(Command(resume={\"decision\": \"approve\"}), cfg)"
+      }
+    },
+    {
+      "id": "2026-12-14-21",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "mcp-call-timeout",
+      "title": "A timeout is only useful if it becomes a *message*: langchain 1.5.3 turns a stalled MCP call into a `ToolMessage` error, so the model can retry, re-plan, or tell the user.",
+      "body": "Before, a hung MCP server blocked the tool node indefinitely — and since parallel tool calls join before the next model turn, one hung call froze the whole agent. Now the call times out and the failure is a normal tool error in the transcript. Pair it with `ToolRetryMiddleware` if you want an automatic retry before the model sees it.",
+      "why": "Rule for any remote tool: timeouts must surface *inside* the conversation. An exception that kills the run throws away the thread; a `ToolMessage` keeps it.",
+      "source": "https://pypi.org/project/langchain/"
+    },
+    {
+      "id": "2026-12-14-22",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "mcp-call-timeout",
+      "title": "Budget remote tools in *layers*: a per-call timeout (MCP), a retry (`ToolRetryMiddleware`), then a model-visible error — the model is the last resort, not the first.",
+      "body": "Each layer answers a different question. Timeout: how long is too long? Retry: is it worth trying again without bothering the model? ToolMessage error: what should the agent do now? Skipping the middle layer sends every blip to the model, which costs a turn; skipping the first layer means the blip never ends.",
+      "quiz": {
+        "question": "One MCP server call in 50 hangs. After upgrading to langchain 1.5.3, with no middleware added, what does the agent experience on that call?",
+        "options": [
+          "The run hangs until the recursion limit",
+          "The call times out and the model receives a `ToolMessage` containing the timeout error",
+          "An exception ends the run with status error",
+          "The call is dropped and the model never learns it was made"
+        ],
+        "answer": 1,
+        "explain": "The fix is 'timeout → error ToolMessage', so the agent keeps going and the model decides what to do. Option 3 would violate the one-reply-per-`tool_call_id` contract and cause a provider 400. To retry automatically before the model sees it, add `ToolRetryMiddleware` — that is the layer above the timeout."
+      },
+      "source": "https://pypi.org/project/langchain/"
+    },
+    {
+      "id": "2026-12-14-23",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "mcp-server-instructions-prompt",
+      "title": "An MCP server has a README and docstrings: tool `description`s say what each tool does, `instructions` says *how to use them together* — and the runtime now puts both in front of the model.",
+      "body": "`instructions` is a field the server returns on `initialize`. It is the place for 'call `search` before `fetch`', 'ids are case-sensitive', 'never delete without `confirm`'. Tool descriptions cannot say that because each one knows only itself. Managed Agents 0.11.0 appends the field to the system prompt automatically; in your own graph it is a two-line read.",
+      "why": "Interview-level distinction: tool schema = *what* (per tool); server instructions = *protocol* (across tools). Agents fail on the second far more than the first.",
+      "source": "https://docs.langchain.com/langsmith/javascript/managed-agents-changelog"
+    },
+    {
+      "id": "2026-12-14-24",
+      "bucket": "next",
+      "type": "code",
+      "topic": "mcp-server-instructions-prompt",
+      "title": "Do it yourself in LangGraph: read `init.instructions` from the MCP session and append it under a heading named after the server.",
+      "body": "The MCP Python SDK returns an `InitializeResult` from `session.initialize()` with `serverInfo.name` and an optional `instructions` string. Build the system prompt per server at startup, not per turn, and keep each server's block under its own heading so the model can attribute rules to tools.",
+      "why": "If you later swap in Managed Agents, the behaviour is identical — you have just moved where the concatenation happens.",
+      "code": {
+        "lang": "python",
+        "src": "from mcp import ClientSession, StdioServerParameters\nfrom mcp.client.stdio import stdio_client\n\nasync def system_prompt(base: str) -> str:\n    params = StdioServerParameters(command=\"my-mcp-server\")\n    async with stdio_client(params) as (r, w):\n        async with ClientSession(r, w) as s:\n            init = await s.initialize()\n            if init.instructions:\n                base += f\"\\n\\n## {init.serverInfo.name}\\n{init.instructions}\"\n    return base"
+      }
+    },
+    {
+      "id": "2026-12-14-25",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "expedia-eval-lifecycle",
+      "title": "Expedia × LangSmith (Dec 11): one evaluation *lifecycle* — scope → datasets → evaluators → dev loop → PR gate → online sample → annotation queue — and every box feeds the first one again.",
+      "body": "Each product failure mode becomes a metric with its own small dataset (functional, reliability-under-repeats, red-team, brand/tone), split into dev and held-out test. CI runs the test set on every PR and fails on threshold breach. A CronJob samples production traces and writes the same evaluators' scores back as feedback. Low scorers go to an annotation queue; confirmed failures become new dev examples.",
+      "why": "This is the 12%-confident loop drawn by a team that runs it. Memorise the seven steps — they are the structure of a strong 'how would you evaluate this agent?' answer.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "s",
+            "label": "scope: failure mode → metric"
+          },
+          {
+            "id": "d",
+            "label": "datasets (dev / test)"
+          },
+          {
+            "id": "e",
+            "label": "evaluators: code → ML → judge"
+          },
+          {
+            "id": "g",
+            "label": "PR gate on test set"
+          },
+          {
+            "id": "o",
+            "label": "online sample + alerts"
+          },
+          {
+            "id": "q",
+            "label": "annotation queue → new examples"
+          }
+        ],
+        "edges": [
+          [
+            "s",
+            "d"
+          ],
+          [
+            "d",
+            "e"
+          ],
+          [
+            "e",
+            "g"
+          ],
+          [
+            "g",
+            "o"
+          ],
+          [
+            "o",
+            "q"
+          ],
+          [
+            "q",
+            "d"
+          ]
+        ],
+        "caption": "same evaluator code on a dataset row, a CI run, or a prod trace"
+      },
+      "source": "https://www.langchain.com/blog/evaluation-of-agentic-products-powered-by-langsmith-at-expedia-group"
+    },
+    {
+      "id": "2026-12-14-26",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "expedia-eval-lifecycle",
+      "title": "Expedia's rule: *'leverage judges to label, but count in code.'* The LLM says 'supported / not supported' per claim; Python computes the rate and applies the threshold.",
+      "body": "A judge that returns `0.83` and a threshold inside its prompt is unauditable — you cannot tell which claim failed or whether the number means the same thing next week. Per-claim labels are cheap to calibrate against humans (Cohen's κ, TPR/TNR with lower bounds) and the arithmetic is deterministic. Their faithfulness metric is exactly this: judge labels each claim, code checks every citation points at a retrieved source.",
+      "quiz": {
+        "question": "Which implementation matches 'judges label, code counts'?",
+        "options": [
+          "The judge returns a 0–1 faithfulness score and the prompt says 'score below 0.9 is a fail'",
+          "The judge emits supported/unsupported per claim; a Python evaluator computes the supported rate and compares it to 0.90 from config",
+          "The judge writes a paragraph verdict and a regex looks for the word 'fail'",
+          "The judge is asked directly whether the release should ship"
+        ],
+        "answer": 1,
+        "explain": "Option 1 keeps the LLM on the one task it is good at — a local yes/no judgment — and keeps thresholds, rates and trends in code where they are versioned and reproducible. Option 0 hides the threshold in a prompt and makes the score drift with the judge model. Options 2 and 3 move the decision into free text, which cannot be calibrated."
+      },
+      "source": "https://www.langchain.com/blog/evaluation-of-agentic-products-powered-by-langsmith-at-expedia-group"
+    },
+    {
+      "id": "2026-12-14-27",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "evaluator-card",
+      "title": "An *evaluator card* (Expedia, Dec 11): every judge ships with a description, inputs, limitations and a calibration status — κ, TPR and TNR with 95% lower bounds — before it is allowed to gate anything.",
+      "body": "The platform can run an evaluator; it cannot tell you whether it measures the right thing. The card is the human-labelled proof: a judge model at least one tier above the agent's, from a *different* model family, scored against human labels, with the agreement numbers recorded. Judge prompts live in the Prompt Hub and are versioned, never edited in place. No card, no gate.",
+      "why": "This is the missing half of `evaluator-version-pinning`: pinning tells you *which* judge ran; the card tells you whether that judge is *trustworthy*. Say both in an interview.",
+      "source": "https://www.langchain.com/blog/evaluation-of-agentic-products-powered-by-langsmith-at-expedia-group"
+    },
+    {
+      "id": "2026-12-14-28",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "routing-friction-metric",
+      "title": "LangChain's Robin agent (Dec 12): routing by *open-ended vs well-specified* cut cost per thread **42%** ($1.94 → $1.13) — 70% of threads to GPT-6.1 Sol, 30% to Claude Opus 5.5, no drop in completion or merged PRs.",
+      "body": "The router runs once, on the first message, and asks a small decision model two yes/no questions: is this request open-ended? is it well-defined? 'Figure out why signups dipped' goes to the strong model; 'pull last week's signups into a table' goes to the cheap one. Classifier cost is included in the 42%. All runs are traced and scored online in LangSmith.",
+      "why": "The design choice to copy: route on the *shape of the ask*, not on the length of the prompt or the user's tier. Shape is what predicts whether the cheap model will stumble.",
+      "source": "https://www.langchain.com/blog/second-frontier-of-intelligence"
+    },
+    {
+      "id": "2026-12-14-29",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "routing-friction-metric",
+      "title": "Completion alone made the two models look *interchangeable*. Only a second metric — **user friction** (how often people had to correct the agent) — showed where the expensive model earns its price.",
+      "body": "Across 658 human-written threads, completion was equal for both models in both groups. Split by request type: on open-ended asks the strong model's friction-free score was 0.17 higher (p < 0.001); on well-specified asks there was no difference and it cost 3.9× more. Friction is measured from implicit signals — repeated or rephrased requests — with no thumbs buttons.",
+      "quiz": {
+        "question": "Your eval shows equal task-completion for a cheap and an expensive model, so you route everything to the cheap one. Users complain. Which metric was missing?",
+        "options": [
+          "Latency p95",
+          "User friction — how often the person had to correct or repeat themselves — split by open-ended vs well-specified requests",
+          "Token count per thread",
+          "Judge agreement (Cohen's κ)"
+        ],
+        "answer": 1,
+        "explain": "Completion asks 'did it finish?'; friction asks 'how many tries did it take?'. The cheap model finishes open-ended tasks — after more corrections. Measured as one blended number the difference vanishes; split by request type it is p < 0.001. Latency and tokens are costs, not quality; κ is about the judge, not the agent."
+      },
+      "source": "https://www.langchain.com/blog/second-frontier-of-intelligence"
+    },
+    {
+      "id": "2026-12-14-30",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "managed-agents-schedule-key",
+      "title": "Managed Agents 0.11.0 (Dec 8): schedule creation is *idempotent given a key* — the agent that books its own follow-up can be re-run safely, because the same key never creates a second schedule.",
+      "body": "A self-scheduling agent ('check this PR again in an hour') is a classic double-booking hazard: re-execute the node after a crash and you get two follow-ups. With a key derived from the job (`f'pr-{pr_id}-recheck'`), the second create is a no-op. The same release let `runtime.schedules.list` filter by thread server-side, so an agent can ask 'what have I already booked for this thread?' cheaply.",
+      "why": "Same idea as `cron_id` + `if_exists='do_nothing'` on Agent Server crons, now inside the agent's own runtime. Idempotency keys are the answer to 'what if the node runs twice?' every time.",
+      "source": "https://docs.langchain.com/langsmith/javascript/managed-agents-changelog"
+    }
+  ]
+}
