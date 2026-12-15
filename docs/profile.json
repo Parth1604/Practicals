@@ -1,6 +1,6 @@
 {
   "learner": "Parth",
-  "updated": "2026-12-14",
+  "updated": "2026-12-15",
   "goal": "AI engineer: LangChain, LangGraph, RAG, agentic systems, MLflow, observability and evals",
   "known": [
     "langchain-vs-langgraph",
@@ -213,17 +213,26 @@
     "quiet-reply-line",
     "slack-interrupt-cards",
     "mcp-call-timeout",
-    "mcp-server-instructions-prompt"
-  ],
-  "struggled_with": [
-    "langchain-vs-langgraph (initially felt too abstract \u2014 needs concrete analogies)",
-    "connecting chains, agents, multi-agent into one mental model"
-  ],
-  "next": [
+    "mcp-server-instructions-prompt",
     "expedia-eval-lifecycle",
     "evaluator-card",
     "routing-friction-metric",
     "managed-agents-schedule-key"
+  ],
+  "struggled_with": [
+    "langchain-vs-langgraph (initially felt too abstract — needs concrete analogies)",
+    "connecting chains, agents, multi-agent into one mental model"
+  ],
+  "next": [
+    "tag-nostream",
+    "agent-acts-as-user",
+    "deferred-tool-loading",
+    "custom-stream-mode",
+    "agent-self-monitoring",
+    "prompt-cache-key-routing",
+    "pii-wrap-model-call",
+    "stream-events-error-event",
+    "mlflow-spark-udf-venv"
   ],
   "stack": [
     "LangChain",
