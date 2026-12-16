@@ -1,0 +1,555 @@
+{
+  "date": "2026-12-16",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-12-16-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "Ask 'what does `invoke` *return*?' A chain returns the output of its *last step*. A graph returns the *whole final state* — every key, not just the answer.",
+      "body": "`(prompt | llm | parser).invoke(x)` hands you one value: whatever the parser produced. `graph.invoke(state)` hands you the final `State` dict — `messages`, `score`, `retries`, all of it — because a graph has no notion of 'last step', only a last checkpoint. That is why graph callers pick a key (`result['messages'][-1]`) and chain callers do not.",
+      "why": "A tiny difference that reveals the big one: a chain is a function, a graph is a state machine. Interviewers like 'what comes out?' as a warm-up."
+    },
+    {
+      "id": "2026-12-16-02",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "agent-ladder",
+      "title": "Each rung has a different *stop condition*: a chain stops at the end of the pipe, an agent stops when the model emits *no tool calls*, multi-agent stops when the supervisor routes to `END`.",
+      "body": "A chain cannot loop, so it ends when the last Runnable returns. An agent loops `model → tools → model` and the exit is a *data* condition: the latest `AIMessage` has an empty `tool_calls`. Multi-agent adds a third kind of stop — a routing decision by another model — which is why it needs `recursion_limit` and a supervisor that is explicitly allowed to say 'done'.",
+      "why": "Connect the rungs by asking 'who decides we are finished?' — nobody, the model, or another model. Most runaway-cost bugs are a stop condition that never fires.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "c",
+            "label": "chain → ends after last step"
+          },
+          {
+            "id": "a",
+            "label": "agent → ends when tool_calls == []"
+          },
+          {
+            "id": "m",
+            "label": "multi-agent → ends when supervisor picks END"
+          }
+        ],
+        "edges": [
+          [
+            "c",
+            "a"
+          ],
+          [
+            "a",
+            "m"
+          ]
+        ],
+        "caption": "stop condition: structural → data-driven → decided by another model"
+      }
+    },
+    {
+      "id": "2026-12-16-03",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "checkpointing",
+      "title": "Time travel is two calls: `get_state_history()` to find the checkpoint, then `invoke(None, config_with_checkpoint_id)` to *fork* from it — the original branch is never overwritten.",
+      "body": "Every checkpoint carries a `checkpoint_id`. Put one into `config['configurable']` and the next `invoke` resumes from that point, writing a *new* branch of checkpoints. Pair it with `update_state(config, values)` to change a value before resuming — that is the 'edit the plan and rerun' demo.",
+      "why": "'Replay from step 3 with a different input' is the production debugging move, and the reason checkpointers store a tree, not a list.",
+      "code": {
+        "lang": "python",
+        "src": "cfg = {\"configurable\": {\"thread_id\": \"t1\"}}\ngraph.invoke({\"messages\": [(\"user\", \"plan my trip\")]}, cfg)\n\n# newest first; pick the checkpoint *before* the node you want to redo\nhistory = list(graph.get_state_history(cfg))\nsnap = next(s for s in history if s.next == (\"book\",))\n\nfork = snap.config                                  # carries checkpoint_id\ngraph.update_state(fork, {\"budget\": 500})           # optional edit\ngraph.invoke(None, fork)                            # resumes from there, new branch"
+      }
+    },
+    {
+      "id": "2026-12-16-04",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "rag-eval",
+      "title": "`ContextualRecallMetric` needs `expected_output`; `ContextualPrecisionMetric` needs it too — but they ask opposite questions: *did we fetch everything the answer needs* vs *did we rank the useful chunks first*.",
+      "body": "Recall: for each sentence of the expected answer, is it supported by some chunk in `retrieval_context`? Precision: walking the ranked chunks, are the relevant ones at the top? Both read the gold answer, so neither runs on an unlabeled test case. `ContextualRelevancyMetric` is the one that needs no gold answer — it only scores chunks against the question.",
+      "quiz": {
+        "question": "Your retriever returns the right chunk, but at position 8 of 10, after seven irrelevant ones. Which DeepEval metric drops, and what does that tell you to fix?",
+        "options": [
+          "`ContextualRecallMetric` — add a reranker",
+          "`ContextualPrecisionMetric` — add a reranker or lower `k`",
+          "`FaithfulnessMetric` — fix the prompt",
+          "`AnswerRelevancyMetric` — fix the chunking"
+        ],
+        "answer": 1,
+        "explain": "The needed chunk *is* in the context, so recall is fine. Precision punishes relevant chunks ranked below irrelevant ones — a reranker (or a smaller `k`) is the fix. Faithfulness and answer relevancy judge the generated answer, not the ranking."
+      }
+    },
+    {
+      "id": "2026-12-16-05",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "tools-docstring",
+      "title": "`parse_docstring=True` turns a Google-style docstring into *per-argument* descriptions — the model reads 'ISO date, not relative' next to the argument it belongs to.",
+      "body": "A plain `@tool` sends the whole docstring as the tool description and the argument names as the only hint about parameters. With `parse_docstring=True`, the `Args:` section is split and each line becomes that parameter's `description` in the JSON schema — the same effect as an `args_schema` with `Field(description=...)`, without a second class.",
+      "why": "Most wrong-argument tool calls are a model guessing a format. Put the format where the model looks: on the parameter, not in the prose.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_core.tools import tool\n\n@tool(parse_docstring=True)\ndef find_orders(email: str, since: str) -> list[dict]:\n    \"\"\"Find a customer's orders placed after a date.\n    Args:\n        email: Customer email, exact match.\n        since: ISO date (YYYY-MM-DD), never relative like 'last week'.\n    \"\"\"\n    ...\n\nprint(find_orders.args_schema.model_json_schema()[\"properties\"][\"since\"][\"description\"])"
+      }
+    },
+    {
+      "id": "2026-12-16-06",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "mlflow-builtin-scorers",
+      "title": "`Guidelines` is a judge from a *sentence*: write the rule in English, name it, and it runs beside `Safety` and `RelevanceToQuery` in the same `evaluate` call.",
+      "body": "`mlflow.genai.scorers.Guidelines(name, guidelines)` builds an LLM judge that returns pass/fail with a rationale for your rule. No prompt template, no parser. Mix it with the built-ins and each becomes a column in the evaluation run, so 'never promises a refund' is tracked like any other metric.",
+      "why": "The fastest way from a product rule to a regression test — and the thing `make_judge` generalises when one sentence is not enough.",
+      "code": {
+        "lang": "python",
+        "src": "import mlflow\nfrom mlflow.genai.scorers import Guidelines, Safety, RelevanceToQuery\n\nno_refund_promises = Guidelines(\n    name=\"no_refund_promises\",\n    guidelines=\"The response must never promise or imply a refund will be issued.\",\n)\n\nmlflow.genai.evaluate(\n    data=eval_rows,                       # inputs / outputs (or predict_fn)\n    scorers=[no_refund_promises, Safety(), RelevanceToQuery()],\n)"
+      }
+    },
+    {
+      "id": "2026-12-16-07",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "subgraphs",
+      "title": "A subgraph with a *different* schema is called from a plain function node: the node translates parent keys in, calls `sub.invoke()`, and translates the result out. Only a *shared* schema gets `add_node(sub)` directly.",
+      "body": "Two ways to nest. If parent and child share key names (`messages`), add the compiled subgraph as a node and state flows through. If the child speaks `query`/`docs` and the parent speaks `messages`, wrap it: `def research(state): out = sub.invoke({'query': state['messages'][-1].content}); return {'messages': [AIMessage(out['answer'])]}`. The wrapper is where the two vocabularies meet.",
+      "why": "Interviewers ask 'how do you reuse a graph built by another team?' — the answer is the wrapper node, which also keeps their key names out of your checkpoint."
+    },
+    {
+      "id": "2026-12-16-08",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "store-semantic-index",
+      "title": "A Store with an `index` is a tiny vector DB: `put` embeds the value, `search(namespace, query=...)` ranks by similarity — memory retrieval without a second database.",
+      "body": "Pass `index={'embed': embeddings, 'dims': 1536}` when you build the store and every `put` embeds the chosen fields. `search` with a `query` returns items by cosine similarity *within the namespace*, so user A's memories never surface for user B. Omit `query` and it falls back to an exact-filter list.",
+      "why": "Long-term memory is 'what do I know about this user that is relevant *now*?' — that is a semantic search, scoped by namespace.",
+      "code": {
+        "lang": "python",
+        "src": "from langgraph.store.memory import InMemoryStore\nfrom langchain_openai import OpenAIEmbeddings\n\nstore = InMemoryStore(index={\"embed\": OpenAIEmbeddings(model=\"text-embedding-3-small\"), \"dims\": 1536})\nns = (\"memories\", \"user_42\")\nstore.put(ns, \"m1\", {\"text\": \"Prefers window seats, flies BA\"})\nstore.put(ns, \"m2\", {\"text\": \"Allergic to peanuts\"})\n\nhits = store.search(ns, query=\"seat preference\", limit=1)\nprint(hits[0].value[\"text\"])     # Prefers window seats, flies BA"
+      }
+    },
+    {
+      "id": "2026-12-16-09",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "langsmith-pytest",
+      "title": "`@pytest.mark.langsmith` makes a normal test an *experiment*: inputs, outputs and the assert land in LangSmith, and `t.log_feedback` adds a score that is not pass/fail.",
+      "body": "Decorate the test, log inputs/outputs with the `langsmith.testing` helpers, and the run shows up as a dataset + experiment named after the test file. Asserts still fail the test locally; `log_feedback` records a graded metric (0.7, not just True) so the same test tracks drift over time.",
+      "why": "Lane 1 and lane 2 in one file: pytest for the merge gate, LangSmith for the history.",
+      "code": {
+        "lang": "python",
+        "src": "import pytest\nfrom langsmith import testing as t\n\n@pytest.mark.langsmith\ndef test_refund_tone():\n    q = \"I want my money back\"\n    t.log_inputs({\"question\": q})\n    out = agent.invoke({\"messages\": [(\"user\", q)]})[\"messages\"][-1].content\n    t.log_outputs({\"answer\": out})\n    score = tone_judge(out)                 # 0..1\n    t.log_feedback(key=\"tone\", score=score)\n    assert \"refund\" in out.lower()"
+      }
+    },
+    {
+      "id": "2026-12-16-10",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "prompt-cache-prefix",
+      "title": "Prompt caching matches on the *longest identical prefix* — one dynamic token at the top of the system prompt and nothing below it is ever cached.",
+      "body": "Providers cache the prefix of a request and reuse it when the next request starts with the same bytes. A timestamp, a user name or a random example order near the top changes the prefix on every call, so the cache never hits. Order the prompt by volatility: static instructions, then tools, then few-shots, then anything per-user, then the conversation.",
+      "quiz": {
+        "question": "Your system prompt starts with `Today is {date} {time}. You are a support agent...` followed by 3k tokens of policy. Cache hit rate is ~0%. Which fix works?",
+        "options": [
+          "Shorten the policy text so the prompt fits in the cache",
+          "Move the date/time to the *end* of the system prompt (or into the first user turn) so the 3k-token policy is a stable prefix",
+          "Raise `temperature` so the model relies less on the prefix",
+          "Send the policy as a tool result instead of in the system prompt"
+        ],
+        "answer": 1,
+        "explain": "Caching needs an identical prefix. The timestamp sits before everything else, so no two requests share a prefix. Moving volatile content after the static block makes the first 3k tokens cacheable. Length and temperature do not affect matching; a tool result is still after the prefix."
+      }
+    },
+    {
+      "id": "2026-12-16-11",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "deep-agents-pattern",
+      "title": "A sub-agent is *context isolation*, not parallelism: the `task` tool returns only the sub-agent's final answer — its twenty tool calls never enter the parent's window.",
+      "body": "When the parent calls `task(description=...)`, a fresh agent runs with its own `messages`, does its searching and reading, and the parent receives one `ToolMessage`: the summary. The parent's context grows by one message, not by twenty. That is why deep agents can run for hours — the expensive exploration is spent in windows that are thrown away.",
+      "why": "'Why not just give the main agent more tools?' — because every tool result stays in its window forever. Delegation is garbage collection for context."
+    },
+    {
+      "id": "2026-12-16-12",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "observability-lanes",
+      "title": "Three lanes, three questions: pytest asks 'did I break it?', the CI dataset asks 'is it still as good?', production sampling asks 'is it good *for real users*?' — only the third sees phrasing you never wrote.",
+      "body": "Unit tests use inputs you invented. The eval dataset uses inputs you collected. Production online evals score a sample of live traces, which is the only lane where new slang, new products and new attack patterns appear. A regression that only shows on real phrasing passes lanes 1 and 2 by construction.",
+      "quiz": {
+        "question": "A prompt change passes pytest and the CI dataset. Two days later users report the agent misreads 'cancel my sub' as 'cancel my subscription *and* my account'. Which lane should have caught it first, and how?",
+        "options": [
+          "pytest — add an assert for the word 'sub'",
+          "The CI dataset — it already contains all user phrasing",
+          "Production online evals — a sampled correctness judge on live traces, with the failures fed back into the dataset",
+          "None; this is a model bug, not an eval gap"
+        ],
+        "answer": 2,
+        "explain": "The phrasing was not in any dataset, so lanes 1 and 2 could not see it. Online sampling scores real traffic and surfaces the failure; the fix loop is to add those traces to the dataset so lane 2 catches the *next* regression."
+      }
+    },
+    {
+      "id": "2026-12-16-13",
+      "bucket": "next",
+      "type": "code",
+      "topic": "tag-nostream",
+      "title": "Tag at the *call site*: `llm.with_config(tags=['nostream'])` inside a node keeps that call's tokens out of `stream_mode='messages'` while the node's other model call still streams.",
+      "body": "The tag rides on the run config, so it is per-call, not per-model: the same `llm` object can grade silently and answer out loud in one node. The checkpoint still records the hidden call's message; only the token stream skips it.",
+      "why": "A UI that shows the grader's 'score: 0.3' typed out character by character is the bug this prevents.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_openai import ChatOpenAI\nllm = ChatOpenAI(model=\"gpt-6-astra\")\n\ndef answer(state):\n    grade = llm.with_config(tags=[\"nostream\"]).invoke(\n        [(\"system\", \"Rate 0-1 how risky the request is\"), state[\"messages\"][-1]]\n    )                                             # hidden from 'messages' stream\n    reply = llm.invoke(state[\"messages\"])         # streamed token by token\n    return {\"risk\": grade.content, \"messages\": [reply]}\n\nfor msg, meta in graph.stream(inputs, stream_mode=\"messages\"):\n    print(msg.content, end=\"\")                    # only `reply` tokens arrive"
+      }
+    },
+    {
+      "id": "2026-12-16-14",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "deferred-tool-loading",
+      "title": "Deferred loading is a two-hop call: the model asks a `tool_search` tool for what it needs, the schemas come back as a tool result, and *only then* can it call them — the first request carried one tool, not a hundred.",
+      "body": "Instead of binding every tool schema to every model call, bind one `tool_search` tool plus a short always-on set. The model searches by intent, the middleware injects the matching schemas into the next call, and the full tool is callable from then on in that thread. Cost per call scales with tools *used*, not tools *available*.",
+      "why": "The pattern behind LangSmith Engine tripling its tool count without tripling its prompt — and the thing `ToolSearchMiddleware` automates.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "m",
+            "label": "model (sees tool_search + core tools)"
+          },
+          {
+            "id": "s",
+            "label": "tool_search('refund')"
+          },
+          {
+            "id": "r",
+            "label": "retriever → 3 schemas"
+          },
+          {
+            "id": "m2",
+            "label": "model (now sees refund tools)"
+          },
+          {
+            "id": "t",
+            "label": "issue_refund(...)",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "m",
+            "s"
+          ],
+          [
+            "s",
+            "r"
+          ],
+          [
+            "r",
+            "m2"
+          ],
+          [
+            "m2",
+            "t"
+          ]
+        ],
+        "caption": "schemas are a tool result, loaded on demand"
+      }
+    },
+    {
+      "id": "2026-12-16-15",
+      "bucket": "next",
+      "type": "code",
+      "topic": "custom-stream-mode",
+      "title": "`get_stream_writer()` is a progress bar for a node: write any JSON-able object, and the client reads it on `stream_mode='custom'` next to `'messages'` — no event protocol, no transformer.",
+      "body": "Call `get_stream_writer()` inside the node and `writer({...})` as often as you like. Ask for `stream_mode=['custom', 'messages']` and each chunk arrives as `(mode, payload)`, so the UI can draw 'searching 3/10' while tokens stream. Writes are not stored in state or checkpoints — they are telemetry, not data.",
+      "why": "This is the migration target for the deprecated `transformers`: your own events, on your own channel.",
+      "code": {
+        "lang": "python",
+        "src": "from langgraph.config import get_stream_writer\n\ndef research(state):\n    writer = get_stream_writer()\n    for i, src in enumerate(state[\"sources\"], 1):\n        writer({\"stage\": \"search\", \"done\": i, \"total\": len(state[\"sources\"])})\n        ...\n    return {\"docs\": docs}\n\nfor mode, chunk in graph.stream(inputs, stream_mode=[\"custom\", \"messages\"]):\n    if mode == \"custom\":  progress_bar.update(chunk)\n    else:                 print(chunk[0].content, end=\"\")"
+      }
+    },
+    {
+      "id": "2026-12-16-16",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "agent-self-monitoring",
+      "title": "A fix proposed by a monitoring agent is a *hypothesis with a PR attached*: the gate is the same as for a human PR — replay the failing traces, run the dataset, then merge.",
+      "body": "Engine-style self-monitoring finds an issue, groups the evidence and opens a PR. The PR has never run against the cases that triggered it. `langsmith replay` on those traces gives a per-case verdict; the CI dataset guards everything else. A self-proposed fix that skips the gate is just a faster way to ship a regression.",
+      "quiz": {
+        "question": "Your self-monitoring agent opens a PR titled 'fix: tool loop on empty search results' with evidence from 14 traces. What is the correct next step?",
+        "options": [
+          "Merge — the agent has already seen the failing traces",
+          "Replay the 14 traces against the PR branch and run the CI eval dataset; merge only if the replays are `fixed` and no metric regresses",
+          "Close it — agent-written PRs should not touch prompts",
+          "Ask the monitoring agent to re-review its own PR"
+        ],
+        "answer": 1,
+        "explain": "Evidence that a bug exists is not evidence that the fix works. Replay turns the 14 traces into a targeted test; the dataset catches collateral damage. Self-review by the same agent shares its blind spots."
+      }
+    },
+    {
+      "id": "2026-12-16-17",
+      "bucket": "next",
+      "type": "code",
+      "topic": "stream-events-error-event",
+      "title": "Handle `on_*_error` as a *terminal* event: the spinner closes on `on_tool_end` **or** `on_tool_error`, and `data['error']` tells you which one it was.",
+      "body": "Since langchain-core 1.9.5 a tool or chain that raises ends with `on_tool_error` / `on_chain_error`, not `on_*_end`. A client that only listens for `_end` leaves spinners open forever. The matching key is `run_id`, so keep one map of open runs and close it on either event.",
+      "why": "Stream consumers are state machines too — every start needs a matching stop, and now there are two kinds.",
+      "code": {
+        "lang": "python",
+        "src": "open_runs: dict[str, str] = {}\n\nasync for ev in agent.astream_events(inputs, version=\"v2\"):\n    kind, rid = ev[\"event\"], ev[\"run_id\"]\n    if kind == \"on_tool_start\":\n        open_runs[rid] = ev[\"name\"]; ui.spinner(rid, ev[\"name\"])\n    elif kind in (\"on_tool_end\", \"on_tool_error\"):\n        open_runs.pop(rid, None)\n        ui.done(rid, error=ev[\"data\"].get(\"error\"))   # None on _end"
+      }
+    },
+    {
+      "id": "2026-12-16-18",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "stream-events-error-event",
+      "title": "An `interrupt()` now arrives on the event stream as `on_chain_error` with a `GraphInterrupt` in `data['error']` — it is a *pause*, and the client must not render it as a failure.",
+      "body": "Interrupts and cancellations travel the error path because, from the run's point of view, the chain did not complete. The error *type* separates them: `GraphInterrupt` means 'waiting for `Command(resume=...)`', `CancelledError` means the caller gave up, anything else is a real exception.",
+      "quiz": {
+        "question": "Your UI listens with `astream_events(version='v2')`. A HITL node calls `interrupt({'q': 'Approve refund?'})`. What should the client do with the resulting event?",
+        "options": [
+          "Show an error toast — `on_chain_error` always means the run failed",
+          "Ignore it and wait for `on_chain_end`",
+          "Check `type(data['error'])`: a `GraphInterrupt` means render the approval UI and resume with `Command(resume=...)`",
+          "Retry the run from scratch"
+        ],
+        "answer": 2,
+        "explain": "The error event is the channel, the exception type is the message. `GraphInterrupt` is the pause signal; the run is sitting on a checkpoint and continues on resume. No `on_chain_end` will come until then, and a retry would create a second thread."
+      }
+    },
+    {
+      "id": "2026-12-16-19",
+      "bucket": "next",
+      "type": "code",
+      "topic": "pii-wrap-model-call",
+      "title": "`PIIMiddleware` is one class, four *strategies*: `redact` replaces with `[REDACTED_EMAIL]`, `mask` keeps the tail (`***-1234`), `hash` keeps a stable id, `block` raises `PIIDetectionError`.",
+      "body": "Pick per PII type and per direction: `apply_to_input` cleans what the model sees, `apply_to_output` cleans what the user sees, `apply_to_tool_results` cleans what tools return. `hash` is the one for analytics — the same card number always maps to the same token, so you can count repeat customers without storing the number.",
+      "why": "Interview question: 'redact or mask?' — redact for logs you must keep clean, mask when the human needs to confirm 'the card ending 1234'.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.agents import create_agent\nfrom langchain.agents.middleware import PIIMiddleware\n\nagent = create_agent(\n    model=\"openai:gpt-6-astra\",\n    tools=tools,\n    middleware=[\n        PIIMiddleware(\"email\", strategy=\"redact\", apply_to_input=True),\n        PIIMiddleware(\"credit_card\", strategy=\"mask\", apply_to_output=True),\n        PIIMiddleware(\"credit_card\", strategy=\"block\", apply_to_tool_results=True),\n    ],\n)"
+      }
+    },
+    {
+      "id": "2026-12-16-20",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "prompt-cache-key-routing",
+      "title": "A `prompt_cache_key` groups requests that *share a prefix* — key by agent (or by system prompt hash), never by user, or every user warms a private cache nobody else hits.",
+      "body": "OpenAI uses the key to route requests with the same key to the same cache shard. Requests from a thousand users of one support agent share 95% of their prefix, so one key for the agent maximises hits. A per-user key splits that into a thousand cold caches. If you run several agents with different system prompts, one key *per prompt version* is the natural unit.",
+      "why": "The default key the middleware now supplies is a good one; the mistake to avoid is 'personalising' it."
+    },
+    {
+      "id": "2026-12-16-21",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "mlflow-spark-udf-venv",
+      "title": "`spark_udf(env_manager='virtualenv')` ships the model's *whole environment* to every executor as an archive — the fix for 'works on the driver, fails on the executors' is reproducing the env, not pinning the driver.",
+      "body": "The UDF rebuilds the model's logged `python_env` once, archives it, and Spark distributes the archive; each executor extracts it and runs the model inside. `env_manager='local'` skips all that and assumes executors already match the driver — fast, and the source of most version-mismatch failures on shared clusters. Last week's backport fixed symlinks inside that archive breaking Spark's safe extraction.",
+      "why": "Databricks interview staple: 'how does a logged model run in a Spark UDF?' — the answer is an archived virtualenv per executor."
+    },
+    {
+      "id": "2026-12-16-22",
+      "bucket": "next",
+      "type": "code",
+      "topic": "agent-acts-as-user",
+      "title": "Act-as-user is a *runtime context* problem: the caller's token goes in `context`, not in state, and every tool reads it from `runtime.context` — so it is never checkpointed and never visible to the model.",
+      "body": "State is persisted and can be streamed; a bearer token must be neither. `context_schema` carries it per invocation, tools pull it through `ToolRuntime`, and the downstream API enforces the user's own permissions. Bob's question runs with Bob's token, whatever thread it lands in.",
+      "why": "The pattern that lets a shared Slack bot stay inside each person's permissions instead of becoming a privilege-escalation hole.",
+      "code": {
+        "lang": "python",
+        "src": "from dataclasses import dataclass\nfrom langchain.tools import tool, ToolRuntime\nfrom langchain.agents import create_agent\n@dataclass\nclass Ctx: user_token: str\n\n@tool\ndef query_logs(service: str, runtime: ToolRuntime[Ctx]) -> str:\n    \"\"\"Search logs for a service, as the calling user.\"\"\"\n    return logs_api.search(service, auth=runtime.context.user_token)   # user's own scope\nagent = create_agent(model=\"openai:gpt-6-astra\", tools=[query_logs], context_schema=Ctx)\nagent.invoke({\"messages\": [(\"user\", \"why did checkout fail?\")]}, context=Ctx(user_token=bob_token))"
+      }
+    },
+    {
+      "id": "2026-12-16-23",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "deferred-tool-loading",
+      "title": "Tool schemas are *input tokens on every call*: 100 tools × ~200 tokens × 15 model calls per run is 300k tokens before the user's question is read once.",
+      "body": "The cost is multiplicative — tools × calls — because each loop iteration resends the full tool list. Deferred loading cuts the first factor to 'tools used in this thread', which is usually under ten. Prompt caching softens it but a changed tool list anywhere invalidates the cached prefix for that call.",
+      "quiz": {
+        "question": "An agent with 120 bound tools (~180 tokens each) averages 12 model calls per run. Roughly how many tokens per run go to tool schemas, and what cuts it most?",
+        "options": [
+          "~22k; shorten each tool description",
+          "~260k; deferred loading, so each call carries only the tools searched for in that thread",
+          "~22k; prompt caching makes it free",
+          "~260k; reduce `recursion_limit` to 6"
+        ],
+        "answer": 1,
+        "explain": "120 × 180 ≈ 21.6k per call, times 12 calls ≈ 260k per run. Shortening descriptions trims the constant; deferred loading changes the *number* of tools per call from 120 to a handful. Caching helps only while the tool list is identical, and halving the loop halves the quality too."
+      }
+    },
+    {
+      "id": "2026-12-16-24",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "custom-stream-mode",
+      "title": "Four channels, one `stream()` call: `messages` carries tokens, `updates` carries node returns, `custom` carries *your* progress events, `values` carries whole-state snapshots — the client picks the tuple apart by mode.",
+      "body": "Passing a list to `stream_mode` multiplexes the channels; every chunk is `(mode, payload)`. Tokens and progress are high-frequency and small; `updates` fires once per node; `values` is for debuggers. A chat UI typically subscribes to `messages` + `custom` and nothing else.",
+      "why": "Knowing which channel is cheap and which is quadratic is the difference between a UI that scales and one that falls over on long threads.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "g",
+            "label": "graph.stream(stream_mode=[...])"
+          },
+          {
+            "id": "m",
+            "label": "messages → tokens"
+          },
+          {
+            "id": "c",
+            "label": "custom → writer() events"
+          },
+          {
+            "id": "u",
+            "label": "updates → node returns"
+          },
+          {
+            "id": "v",
+            "label": "values → full state"
+          }
+        ],
+        "edges": [
+          [
+            "g",
+            "m"
+          ],
+          [
+            "g",
+            "c"
+          ],
+          [
+            "g",
+            "u"
+          ],
+          [
+            "g",
+            "v"
+          ]
+        ],
+        "caption": "subscribe to what the UI draws, not to everything"
+      }
+    },
+    {
+      "id": "2026-12-16-25",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "checkpointer-conformance",
+      "title": "`langgraph-checkpoint-conformance` 0.0.3 (Dec 14): a test suite for *your own* checkpointer — register it with `@checkpointer_test`, call `validate()`, and it checks blob round-trips, metadata, namespace isolation and incremental channel updates.",
+      "body": "Writing a `BaseCheckpointSaver` for DynamoDB, Mongo or your in-house store used to mean guessing the contract from the Postgres implementation. The suite runs the base capabilities (`put`, `put_writes`, `get_tuple`, `list`, `delete_thread`) and auto-detects extended ones you override. `report.passed_all_base()` is the assert for CI.",
+      "why": "A checkpointer bug shows up as a thread that silently loses a message weeks later — this is the only cheap way to catch it before that.",
+      "code": {
+        "lang": "python",
+        "src": "import pytest\nfrom langgraph.checkpoint.conformance import checkpointer_test, validate\n@checkpointer_test(name=\"DynamoSaver\")\nasync def my_checkpointer():\n    saver = DynamoSaver(table=\"checkpoints-test\")\n    yield saver                       # cleanup runs after yield\n    await saver.drop_all()\n\n@pytest.mark.asyncio\nasync def test_conformance():\n    report = await validate(my_checkpointer)\n    report.print_report(); assert report.passed_all_base()"
+      },
+      "source": "https://pypi.org/project/langgraph-checkpoint-conformance/"
+    },
+    {
+      "id": "2026-12-16-26",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "checkpointer-extended-capabilities",
+      "title": "The conformance suite's *extended* table is the checklist of a modern checkpointer: `delete_for_runs`, `copy_thread`, `prune`, `delta_channel_history`, `transcript` — each optional, each detected by whether you overrode the method.",
+      "body": "Base methods make a saver *work*; extended ones make it *operable*: `prune` for retention, `copy_thread` for forking a conversation, `delete_for_runs` for cleaning one run's checkpoints, and the two storage-shape methods that `DeltaChannel` and `TranscriptChannel` need to load history. A saver without them still passes `passed_all_base()` — but the newer channels cannot use it.",
+      "why": "When someone asks 'can we move checkpoints to our own store?', this table is the scope estimate.",
+      "source": "https://pypi.org/project/langgraph-checkpoint-conformance/"
+    },
+    {
+      "id": "2026-12-16-27",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "langgraph-up-deprecated",
+      "title": "langgraph-cli 0.5.2 (Dec 15): `langgraph up` is *deprecated* — `langgraph dev` for local work, `langgraph build` + deploy for production — and from 4 Jan 2027 `up` is billed as a self-hosted standalone Agent Server.",
+      "body": "`up` ran the full Docker stack (Postgres, Redis, API) on your laptop; `dev` with langgraph-api ≥ 0.19 is in-memory with hot reload and needs none of it. The deprecation note also renames `deploy --deployment-id` to `--agent-server-id` (old spelling kept as a hidden alias). The billing change is the real deadline: a CI job still calling `langgraph up` becomes a metered server in three weeks.",
+      "why": "Grep your Makefiles and CI for `langgraph up` this week — it is a cost line in January.",
+      "source": "https://pypi.org/project/langgraph-cli/"
+    },
+    {
+      "id": "2026-12-16-28",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "scientific-deep-agents",
+      "title": "LangChain's protein-binder agent (Dec 15): a Deep Agents controller on a *CPU-only* box, open-weight models (Kimi K3, GLM-5.3) via Bedrock, GPU work submitted as jobs to a separate H100 host that also owns the sandbox and filesystem — 30 runs of 24 hours each, traced in LangSmith.",
+      "body": "The split is the lesson: the LLM loop needs no GPU, the folding jobs need no LLM, so they live on different machines and the agent treats the GPU host as a tool. Deep Agents supplied the four things a thousand-turn run needs — repeated summarisation, a read/write filesystem, sandboxed code execution and state that survives infra failures. On small targets the open models roughly matched the closed frontier; on large ones scores were still climbing at hour 24.",
+      "why": "A reference architecture for any long-horizon agent that drives expensive compute: controller, job host, sandbox, trace store — four boxes.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "c",
+            "label": "Deep Agents controller (CPU EC2)"
+          },
+          {
+            "id": "l",
+            "label": "Kimi K3 / GLM-5.3 via Bedrock"
+          },
+          {
+            "id": "g",
+            "label": "H100 host: jobs + sandbox + files"
+          },
+          {
+            "id": "s",
+            "label": "LangSmith traces",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "c",
+            "l"
+          ],
+          [
+            "c",
+            "g"
+          ],
+          [
+            "c",
+            "s"
+          ]
+        ],
+        "caption": "LLM loop and GPU compute on separate machines"
+      },
+      "source": "https://www.langchain.com/blog/scientific-discovery-deep-agents-langsmith-open-weight-models"
+    },
+    {
+      "id": "2026-12-16-29",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "coding-agents-triage-runs",
+      "title": "Same post: failures appeared *hundreds of turns in*, so 'manual inspection is a non-starter' — coding agents polled the runs through LangSmith's SDK, fixed infra issues and proposed prompt and harness changes.",
+      "body": "A run of thousands of turns produces a trace no human reads end to end. The team pointed coding agents at the trace API on a schedule: find the failing turn, classify it (infra vs prompt vs harness), fix what is fixable, recommend the rest. The agent under test never knew it was being watched — the watcher is a separate process reading traces, not a middleware inside the run.",
+      "why": "This is agent-self-monitoring applied to a single very long run: the trace store is the interface between the worker and its supervisor.",
+      "quiz": {
+        "question": "Your 24-hour agent runs die at turn ~600 with a sandbox error you only discover the next morning. Which design, from the LangChain post, addresses this?",
+        "options": [
+          "Add `RetryPolicy` to every node so the run never dies",
+          "A separate coding agent that periodically reads the run's traces via the LangSmith SDK, classifies the failure and repairs infra or proposes a harness fix",
+          "Lower the turn budget so runs finish before failures occur",
+          "Stream every tool result to Slack for a human to watch"
+        ],
+        "answer": 1,
+        "explain": "Retries mask infra bugs rather than fix them, a shorter budget throws away the hours of progress that were working, and a human watching Slack is the manual inspection the post calls a non-starter. An out-of-band agent reading traces scales with run length."
+      },
+      "source": "https://www.langchain.com/blog/scientific-discovery-deep-agents-langsmith-open-weight-models"
+    },
+    {
+      "id": "2026-12-16-30",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "completion-judge-questions",
+      "title": "LangChain's Robin evals (Dec 12): task completion is three *yes/no* judge questions — did the agent make progress, did it finish the request, do its tool calls back up its claims — and the thread is stripped of off-topic chatter *before* the judge sees it.",
+      "body": "One 'rate 1–10' prompt gives noisy scores; three binary questions give a label a human can disagree with. The third question is the anti-hallucination check: an agent that says 'I opened the PR' with no `create_pr` call in the trace fails it. Pre-filtering the thread matters in busy channels, where the judge would otherwise grade bystanders' messages as the agent's work.",
+      "why": "This is the 'judges label, code counts' rule again: three booleans in, a completion rate out of Python.",
+      "code": {
+        "lang": "python",
+        "src": "from langsmith import evaluate\n\nQUESTIONS = {\n    \"progress\": \"Did the agent make real progress on the user's request? yes/no\",\n    \"finished\": \"Did the agent fully complete the request? yes/no\",\n    \"grounded\": \"Does every claim the agent made match a tool call in the trace? yes/no\",\n}\ndef completion(run, example):\n    thread = strip_off_topic(run.outputs[\"messages\"], agent_id=\"robin\")\n    votes = {k: yes_no_judge(q, thread, run.outputs[\"tool_calls\"]) for k, q in QUESTIONS.items()}\n    return {\"key\": \"completion\", \"score\": all(votes.values()), \"comment\": str(votes)}\nevaluate(target, data=\"robin-threads\", evaluators=[completion])"
+      },
+      "source": "https://www.langchain.com/blog/second-frontier-of-intelligence"
+    }
+  ]
+}
