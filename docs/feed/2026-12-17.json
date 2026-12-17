@@ -1,0 +1,583 @@
+{
+  "date": "2026-12-17",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-12-17-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "Ask 'where does the *retry* live?' In a chain `with_retry()` wraps one Runnable and re-runs *that call*. In a graph `RetryPolicy` sits on a node and re-runs it *from the checkpoint before it*.",
+      "body": "`(prompt | llm.with_retry(stop_after_attempt=3) | parser)` retries the model call in-process \u2014 if the process dies, the retry dies with it. `add_node('fetch', fn, retry_policy=RetryPolicy(max_attempts=3))` retries against saved state: the inputs the node saw are the checkpoint, so a retry after a crash sees exactly the same world.",
+      "why": "Same word, different durability. The interview follow-up is 'what happens if the pod restarts mid-retry?' \u2014 only the graph answer survives it."
+    },
+    {
+      "id": "2026-12-17-02",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "agent-ladder",
+      "title": "Each rung has a different *unit of cost*: a chain costs one prompt, an agent costs prompt \u00d7 loops, multi-agent costs loops \u00d7 workers \u2014 the ladder multiplies, it never adds.",
+      "body": "A chain's bill is predictable: N steps, N calls. An agent's bill is `calls = loops + 1` and loops are decided by the model. A supervisor with four workers is `supervisor loops \u00d7 (1 + worker loops)` \u2014 one lazy worker that loops 15 times dominates the thread. That is why `recursion_limit`, per-run token budgets and `nostream` graders exist at rung two and three, not rung one.",
+      "why": "Connect the rungs by asking 'what multiplies my bill?' \u2014 nothing, the loop count, or the loop count of every worker. Cost incidents are almost always a multiplier you forgot.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "c",
+            "label": "chain: N steps \u2192 N calls"
+          },
+          {
+            "id": "a",
+            "label": "agent: 1 + loops calls"
+          },
+          {
+            "id": "m",
+            "label": "multi-agent: loops \u00d7 (1 + worker loops)"
+          }
+        ],
+        "edges": [
+          [
+            "c",
+            "a"
+          ],
+          [
+            "a",
+            "m"
+          ]
+        ],
+        "caption": "cost: fixed \u2192 model-decided \u2192 model-decided per worker"
+      }
+    },
+    {
+      "id": "2026-12-17-03",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "lcel",
+      "title": "`RunnableParallel` is the LCEL fan-out: a dict in a pipe runs its values *concurrently* and hands the next step one dict with the same keys.",
+      "body": "The retriever and the passthrough run at the same time; the prompt receives `{'context': ..., 'question': ...}`. A plain `{...}` dict inside a pipe is coerced to `RunnableParallel` automatically \u2014 the explicit class just makes the intent visible in the trace.",
+      "why": "This is the RAG chain shape every tutorial uses, and the thing people cannot explain: the dict is not data, it is a *step*.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_core.runnables import RunnableParallel, RunnablePassthrough\nfrom langchain_core.output_parsers import StrOutputParser\n\nfmt = lambda docs: \"\\n\\n\".join(d.page_content for d in docs)\n\nchain = (\n    RunnableParallel(context=retriever | fmt, question=RunnablePassthrough())\n    | prompt\n    | llm\n    | StrOutputParser()\n)\nchain.invoke(\"What does a reducer do?\")"
+      }
+    },
+    {
+      "id": "2026-12-17-04",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "interrupt",
+      "title": "On resume, the node runs again *from its first line* \u2014 `interrupt()` is not a breakpoint, it is a replay. Side effects *before* the `interrupt` call happen twice.",
+      "body": "`interrupt()` raises `GraphInterrupt`; the checkpointer saves the state *before* the node. `Command(resume=x)` re-executes the whole node, and this time `interrupt()` returns `x` instead of raising. Anything you did above that line \u2014 an API call, a DB write \u2014 runs on both passes. Put side effects *after* the interrupt, or in the next node.",
+      "quiz": {
+        "question": "Node `pay` is: `charge_card(amount); ok = interrupt('Confirm?'); if ok: send_receipt()`. The human resumes with `True`. What happens to the card?",
+        "options": [
+          "Charged once \u2014 LangGraph skips code that already ran",
+          "Charged twice \u2014 the node re-runs from the top on resume",
+          "Not charged \u2014 `interrupt` rolls back the node",
+          "Charged once, after the resume"
+        ],
+        "answer": 1,
+        "explain": "Resume replays the node from its first statement; only the `interrupt()` call itself is short-circuited with the resume value. Move `charge_card` below the interrupt (or into the next node) so the irreversible step happens exactly once, after approval."
+      }
+    },
+    {
+      "id": "2026-12-17-05",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "durability-modes",
+      "title": "`durability='sync'` waits for the checkpoint before the next step, `'async'` overlaps the write with the next node, `'exit'` saves only at the end \u2014 choose by what a crash would cost you.",
+      "body": "Sync is the slowest and the only one where 'the step finished' means 'the step is saved'. Async is the default trade: the next node starts while the write is in flight, and since langgraph 1.3.3 a failed async save stops the run instead of starting another step. Exit is for throwaway runs \u2014 one write, no resume, no HITL.",
+      "why": "Interview phrasing: 'how do you tune checkpoint overhead?' The answer is a per-invoke `durability=` flag, not a different checkpointer."
+    },
+    {
+      "id": "2026-12-17-06",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "summarization-middleware",
+      "title": "`SummarizationMiddleware` has two dials: `trigger` says *when* to compress, `keep` says *what survives untouched* \u2014 the recent tail stays verbatim, everything older becomes one summary message.",
+      "body": "The middleware runs before the model call. When the thread crosses the trigger, it summarises the older messages with its own model and splices the summary in as a single message, leaving the last `keep` messages as they were. Tool-call pairs are kept together so the provider never sees an orphan `ToolMessage`.",
+      "why": "The cheap fix for 'the agent gets dumber after 40 turns' \u2014 and the reason to keep a *separate*, cheaper model for summaries.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.agents import create_agent\nfrom langchain.agents.middleware import SummarizationMiddleware\n\nagent = create_agent(\n    MODEL,\n    tools=tools,\n    middleware=[SummarizationMiddleware(\n        model=CHEAP_MODEL,\n        trigger=(\"tokens\", 6000),   # when: thread crosses 6k tokens\n        keep=(\"messages\", 20),      # what: last 20 messages verbatim\n    )],\n)"
+      }
+    },
+    {
+      "id": "2026-12-17-07",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "prompt-versioning",
+      "title": "Pull a prompt by *commit*, not by name: `client.pull_prompt('triage:prod')` resolves a tag you move on purpose; `pull_prompt('triage')` resolves `latest`, which moves whenever anyone saves.",
+      "body": "A prompt in the Hub is a git-like history: every save is a commit with a hash, and tags (`prod`, `staging`) are pointers you move explicitly. Production code should pull by tag or hash and log which hash it ran \u2014 the trace metadata then says *which prompt* produced a bad answer, not just which model.",
+      "why": "Pairs with evaluator version pinning: a score is only comparable across runs when both the prompt and the judge are pinned."
+    },
+    {
+      "id": "2026-12-17-08",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "eval-datasets-in-ci",
+      "title": "A flaky eval gate is worse than no gate: once a team learns to re-run CI until green, the gate stops meaning anything.",
+      "body": "LLM judges are stochastic, and a 0.80 threshold with a 0.81 mean will fail some runs on an unchanged commit. The fixes are statistical, not procedural: repeat the experiment and gate on the mean, run the judge at temperature 0, and set the threshold below the historical mean by at least one standard deviation of the noise you measured.",
+      "quiz": {
+        "question": "Your `evaluate()` gate scores 0.78\u20130.84 across five runs of the *same* commit; the threshold is 0.80. Which change makes the gate trustworthy?",
+        "options": [
+          "Raise the threshold to 0.85 so only real improvements pass",
+          "Run with `num_repetitions=3`, gate on the mean, and set the threshold from the measured noise",
+          "Remove the examples that flip between runs",
+          "Add a retry step in CI that re-runs the gate until it passes"
+        ],
+        "answer": 1,
+        "explain": "Repetitions shrink the variance of the number you gate on; a threshold chosen from that variance stops firing on noise. Raising the bar makes it fail *more* often, deleting flippy examples hides exactly the cases that matter, and auto-retry is the behaviour the gate was meant to prevent."
+      }
+    },
+    {
+      "id": "2026-12-17-09",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "mcp-tools",
+      "title": "`MultiServerMCPClient` turns N servers into one tool list: `stdio` for a local process, `streamable_http` for a remote one \u2014 the agent never knows which is which.",
+      "body": "Each server entry names a transport and how to reach it. `get_tools()` connects, lists every server's tools, and wraps them as LangChain tools with the server's schemas. From there it is ordinary `create_agent` \u2014 the MCP boundary is invisible to the model and to your middleware.",
+      "why": "The portable answer to 'how do we share tools between agents and IDEs?' \u2014 one server, many clients.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_mcp_adapters.client import MultiServerMCPClient\nfrom langchain.agents import create_agent\n\nclient = MultiServerMCPClient({\n    \"math\": {\"transport\": \"stdio\", \"command\": \"python\", \"args\": [\"math_server.py\"]},\n    \"crm\":  {\"transport\": \"streamable_http\", \"url\": \"https://crm.internal/mcp\"},\n})\ntools = await client.get_tools()          # one list, both servers\nagent = create_agent(MODEL, tools=tools)"
+      }
+    },
+    {
+      "id": "2026-12-17-10",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "mlflow-online-scorers",
+      "title": "An online scorer is a registered scorer plus a *sampling config*: `register()` names it, `start(sampling_config=...)` turns it on for a fraction of live traces.",
+      "body": "The scorer object is the same class you use offline in `mlflow.genai.evaluate`. Registering stores it against the experiment; starting it tells the tracing backend to run it on `sample_rate` of new traces and attach the result as an assessment. `update()` changes the rate, `stop()` pauses without deleting.",
+      "why": "This is the third observability lane in three lines \u2014 same evaluator code as CI, 10% of production.",
+      "code": {
+        "lang": "python",
+        "src": "from mlflow.genai.scorers import Safety, ScorerSamplingConfig\n\nsafety = Safety().register(name=\"prod_safety\")\nsafety = safety.start(\n    sampling_config=ScorerSamplingConfig(sample_rate=0.1)   # 10% of traces\n)\n\n# later\nsafety = safety.update(sampling_config=ScorerSamplingConfig(sample_rate=0.5))\nsafety.stop()"
+      }
+    },
+    {
+      "id": "2026-12-17-11",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "reducers",
+      "title": "A state key *without* a reducer accepts exactly one write per super-step. Two parallel nodes writing it is not 'last wins' \u2014 it is `InvalidUpdateError`.",
+      "body": "Every key is a channel. The default channel keeps the last value and refuses a second write in the same step, because there is no rule for combining them. `Annotated[list, operator.add]` or any `(old, new) -> merged` function *is* that rule. The error is deliberate: silent overwrites in a fan-out are the bugs you never find.",
+      "quiz": {
+        "question": "`notes: str` has no reducer. Nodes `a` and `b` run in parallel after a `Send` fan-out and both return `{'notes': ...}`. What happens?",
+        "options": [
+          "`b` wins because it was added to the graph last",
+          "`InvalidUpdateError` \u2014 the channel received two values in one step",
+          "The strings are concatenated",
+          "Whichever finishes first wins"
+        ],
+        "answer": 1,
+        "explain": "A plain key is a last-value channel that allows one write per super-step. Give it a reducer \u2014 `Annotated[list[str], operator.add]` or a custom merge \u2014 and both writes land. The error is the graph telling you the merge rule is missing."
+      }
+    },
+    {
+      "id": "2026-12-17-12",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "trajectory-evals",
+      "title": "An output eval compares two things; a trajectory eval compares *three*: the inputs, the reference trajectory, and the actual message list \u2014 the matcher only reads tool names and arguments.",
+      "body": "`create_trajectory_match_evaluator(trajectory_match_mode='superset')` walks the `AIMessage.tool_calls` in the agent's output and compares them to the reference trajectory's tool calls. The final answer text is not part of the match \u2014 pair it with an output evaluator if the answer matters too.",
+      "why": "The question that separates agent evals from chain evals: 'what are you comparing?' Answer: the *path*, not the destination.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "i",
+            "label": "inputs"
+          },
+          {
+            "id": "r",
+            "label": "reference trajectory"
+          },
+          {
+            "id": "o",
+            "label": "agent messages"
+          },
+          {
+            "id": "m",
+            "label": "matcher (strict / unordered / subset / superset)"
+          },
+          {
+            "id": "s",
+            "label": "score 0/1",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "i",
+            "m"
+          ],
+          [
+            "r",
+            "m"
+          ],
+          [
+            "o",
+            "m"
+          ],
+          [
+            "m",
+            "s"
+          ]
+        ],
+        "caption": "the matcher reads tool_calls only \u2014 pair with an output eval for the answer"
+      }
+    },
+    {
+      "id": "2026-12-17-13",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "checkpointer-conformance",
+      "title": "The conformance suite tests the *contract*, not your database: the same tests already ran against Postgres, SQLite and Redis \u2014 a green run means `interrupt`, time travel and `Send` will behave the way the docs describe on your saver too.",
+      "body": "A custom checkpointer has a dozen subtle obligations: `put` must return the config of the checkpoint it wrote, `get_tuple` must return the *latest* for a thread when no id is given, pending writes must survive a crash between `put_writes` and `put`, and subgraph namespaces must not bleed. You would discover each one as a production bug; the suite discovers them in `pytest`.",
+      "why": "Writing a checkpointer for your company's store (Dynamo, Cosmos, a Delta table) is a realistic task \u2014 and 'how do you know it is correct?' now has a one-word answer."
+    },
+    {
+      "id": "2026-12-17-14",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "checkpointer-conformance",
+      "title": "Namespace isolation is the conformance test you would never write yourself: a subgraph's checkpoints are keyed by `checkpoint_ns`, and a saver that ignores it returns the *parent's* state to the child.",
+      "body": "Every checkpoint config carries `thread_id`, `checkpoint_ns` and `checkpoint_id`. A subgraph runs under a namespace like `'research:abc123'`; its `get_tuple` must only see checkpoints written under that namespace. Savers that key on `thread_id` alone pass every simple test and break the first time a subgraph resumes.",
+      "quiz": {
+        "question": "Your custom saver passes your own unit tests (put, get, list) but a graph with a subgraph resumes in the wrong place after an interrupt. Which conformance check would have caught it?",
+        "options": [
+          "Blob round-trip \u2014 serialisation of large values",
+          "Namespace isolation \u2014 `checkpoint_ns` is part of the key",
+          "Metadata \u2014 `source` and `step` fields",
+          "Incremental channel updates"
+        ],
+        "answer": 1,
+        "explain": "The subgraph's checkpoints and the parent's share a `thread_id`; only `checkpoint_ns` separates them. A saver that keys on thread alone hands the child the parent's latest checkpoint. The other checks matter, but none of them involves two graphs sharing one thread."
+      }
+    },
+    {
+      "id": "2026-12-17-15",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "checkpointer-extended-capabilities",
+      "title": "Extended capabilities are *feature flags discovered by introspection*: override `prune` and the suite tests it and retention jobs can use it; leave it on the base class and both silently skip your saver.",
+      "body": "The base `BaseCheckpointSaver` has every extended method with a default that either raises `NotImplementedError` or no-ops. The conformance suite checks whether you overrode each one and runs the matching table only then. The same detection is what lets the Agent Server offer `copy_thread`, run deletion (`delete_for_runs`) and transcript storage only when the saver can back them.",
+      "why": "Design lesson beyond LangGraph: optional interface methods with runtime detection beat a version number \u2014 the capability *is* the override."
+    },
+    {
+      "id": "2026-12-17-16",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "checkpointer-extended-capabilities",
+      "title": "Core is five methods; extended is five more. Core makes `invoke`, `interrupt` and time travel work; extended makes *operations* work \u2014 retention, thread copies, delta channels and transcripts.",
+      "body": "Core: `get_tuple`, `list`, `put`, `put_writes`, `delete_thread`. Extended: `delete_for_runs` (drop one run's checkpoints), `copy_thread` (fork a conversation), `prune` (retention), `delta_channel_history` (read back `DeltaChannel` writes), `transcript` (append-only messages). Implement core first, ship, then add extended as the product asks for each.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "core",
+            "label": "core: get_tuple \u00b7 list \u00b7 put \u00b7 put_writes \u00b7 delete_thread"
+          },
+          {
+            "id": "run",
+            "label": "delete_for_runs / prune"
+          },
+          {
+            "id": "copy",
+            "label": "copy_thread"
+          },
+          {
+            "id": "delta",
+            "label": "delta_channel_history"
+          },
+          {
+            "id": "tx",
+            "label": "transcript"
+          }
+        ],
+        "edges": [
+          [
+            "core",
+            "run"
+          ],
+          [
+            "core",
+            "copy"
+          ],
+          [
+            "core",
+            "delta"
+          ],
+          [
+            "core",
+            "tx"
+          ]
+        ],
+        "caption": "core = correctness; extended = operations, each optional and detected by override"
+      }
+    },
+    {
+      "id": "2026-12-17-17",
+      "bucket": "next",
+      "type": "code",
+      "topic": "langgraph-up-deprecated",
+      "title": "Three commands replace one: `langgraph dev` for a laptop, `langgraph build` for an image, your own `docker compose` for the Postgres and Redis that `up` used to hide.",
+      "body": "`langgraph up` bundled an API container, Postgres and Redis in one command \u2014 convenient, and indistinguishable from a self-hosted Agent Server, which is why it will be billed as one from 4 January 2027. `dev` runs an in-memory server with hot reload and a Studio link; `build` produces the image you deploy anywhere.",
+      "why": "Interview-ready migration story: 'we split local iteration from the deploy artifact' \u2014 and it is also just the better separation.",
+      "code": {
+        "lang": "bash",
+        "src": "# before \u2014 deprecated in langgraph-cli 0.5.2\nlanggraph up\n\n# local: in-memory server, hot reload, Studio link\nlanggraph dev\n\n# production: build the image, run it next to your own Postgres + Redis\nlanggraph build -t my-agent:1.0\ndocker compose up        # services: api, postgres, redis"
+      }
+    },
+    {
+      "id": "2026-12-17-18",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "langgraph-up-deprecated",
+      "title": "A CLI deprecation with a *billing date* is a different kind of deprecation: `langgraph up` keeps working after 4 Jan 2027 \u2014 it just stops being free.",
+      "body": "Most deprecations are 'this will break in version N'. This one is 'this will cost money from date D', because `up` provisions the same thing a self-hosted standalone Agent Server is. Pin `langgraph-cli<0.5` to keep the old behaviour locally, but that only delays the migration; `langgraph dev` is the supported local path and it needs no containers at all.",
+      "why": "Read release notes for *both* kinds of date. A `pip` pin protects you from the first; only a migration protects you from the second."
+    },
+    {
+      "id": "2026-12-17-19",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "scientific-deep-agents",
+      "title": "Split *control* from *compute*: the agent loop lives on a cheap CPU box; the GPU host is a job queue with a filesystem. The agent submits, polls and reads results through tools \u2014 it never runs on the expensive machine.",
+      "body": "The protein-binder agent's controller holds the Deep Agents loop, the todo list and the LangSmith tracing. Every GPU step (folding, scoring) is a tool call that submits a job to the H100 host and returns a job id; a second tool polls; a third reads output files. The GPU box is busy 100% of the time with real work, never idling while a model thinks.",
+      "why": "The pattern generalises: Spark clusters, render farms, CI runners \u2014 any expensive resource becomes a *tool with a queue* rather than the place the agent runs."
+    },
+    {
+      "id": "2026-12-17-20",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "scientific-deep-agents",
+      "title": "Two hosts, four tools: `submit_job`, `job_status`, `read_file`, `write_file` \u2014 the whole bridge between an agent on a CPU and the experiments on a GPU.",
+      "body": "The controller runs open-weight models through Bedrock and keeps the plan in its todo tool. The H100 host owns the sandbox and the filesystem, so files written by jobs are read by the agent *by path*, exactly like the deep-agents scratchpad \u2014 just on another machine. Thirty runs of twenty-four hours each were traced end to end in LangSmith from the CPU side.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "ctl",
+            "label": "CPU controller: Deep Agents loop"
+          },
+          {
+            "id": "llm",
+            "label": "open-weight model via Bedrock"
+          },
+          {
+            "id": "q",
+            "label": "submit_job / job_status"
+          },
+          {
+            "id": "gpu",
+            "label": "H100 host: jobs + sandbox FS"
+          },
+          {
+            "id": "ls",
+            "label": "LangSmith traces",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "ctl",
+            "llm"
+          ],
+          [
+            "ctl",
+            "q"
+          ],
+          [
+            "q",
+            "gpu"
+          ],
+          [
+            "gpu",
+            "ctl"
+          ],
+          [
+            "ctl",
+            "ls"
+          ]
+        ],
+        "caption": "the agent never runs on the GPU \u2014 it talks to it through a queue"
+      }
+    },
+    {
+      "id": "2026-12-17-21",
+      "bucket": "next",
+      "type": "code",
+      "topic": "coding-agents-triage-runs",
+      "title": "An agent that triages agent runs starts as ten lines: `list_runs(error=True)` over the last day, group by the first line of the error, print the top five.",
+      "body": "Failures that appear hundreds of turns in cannot be read by hand, but they *cluster*: the same sandbox timeout, the same missing file, the same malformed tool call. Grouping by the error prefix turns 200 dead runs into four causes. A coding agent given this loop and a repo can propose a fix per cluster \u2014 which is what the protein-binder team did.",
+      "why": "This is observability as a *tool*, not a dashboard: the SDK call is the same one a human would make, so an agent can make it.",
+      "code": {
+        "lang": "python",
+        "src": "from collections import Counter\nfrom datetime import datetime, timedelta, timezone\nfrom langsmith import Client\n\nc = Client()\nsince = datetime.now(timezone.utc) - timedelta(hours=24)\nruns = c.list_runs(project_name=\"binder-runs\", is_root=True,\n                   error=True, start_time=since)\nby_cause = Counter((r.error or \"\").splitlines()[0][:80] for r in runs)\nfor cause, n in by_cause.most_common(5):\n    print(f\"{n:4d}  {cause}\")"
+      }
+    },
+    {
+      "id": "2026-12-17-22",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "coding-agents-triage-runs",
+      "title": "Triage separates *infra* failures from *behaviour* failures before anyone reads a prompt: a sandbox OOM is a fix in a config file; an agent that loops on the same file is a fix in the harness or the prompt.",
+      "body": "The protein-binder write-up splits its fixes the same way: coding agents patched infrastructure issues directly, then *proposed* prompt and harness changes for humans to review. The split matters because the two have different owners, different tests, and different blast radii \u2014 an infra fix is verified by re-running the job, a prompt fix by re-running the eval dataset.",
+      "why": "Interview line: 'how do you debug a 24-hour agent run?' \u2014 cluster the errors, fix infra automatically, route behaviour changes through the eval gate."
+    },
+    {
+      "id": "2026-12-17-23",
+      "bucket": "next",
+      "type": "code",
+      "topic": "completion-judge-questions",
+      "title": "Task completion as three booleans: made progress, finished the request, tool calls back the claims \u2014 and the score is their AND, computed in code, not by the judge.",
+      "body": "Each question is narrow enough for a yes/no, which is where LLM judges are most reliable. The judge never sees a 1\u20135 scale and never writes a rationale you have to parse; it emits a typed verdict. The thread is trimmed of off-topic chatter *before* rendering so the judge reads the task, not the small talk.",
+      "why": "'Judges label, code counts' \u2014 the Expedia rule applied to agent completion. Three booleans also give you three *separate* failure rates to plot.",
+      "code": {
+        "lang": "python",
+        "src": "from pydantic import BaseModel\n\nclass Verdict(BaseModel):\n    made_progress: bool\n    finished_request: bool\n    tool_calls_support_claims: bool\n\njudge = llm.with_structured_output(Verdict)\ndef completion(run, example):\n    thread = strip_offtopic(run.outputs[\"messages\"])        # trim first\n    v = judge.invoke([(\"system\", RUBRIC), (\"user\", render(thread))])\n    return {\"key\": \"completion\", \"score\": int(v.made_progress and v.finished_request and v.tool_calls_support_claims)}"
+      }
+    },
+    {
+      "id": "2026-12-17-24",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "completion-judge-questions",
+      "title": "'Made progress' and 'finished the request' are *different* questions on purpose: an agent that did 80% of a task and stopped scores yes/no, and that row is the one worth reading.",
+      "body": "A single 'was the task completed?' question hides the shape of failure. Splitting it lets you see that a model usually makes progress but rarely finishes (a stopping problem), or finishes while its tool calls do not support its claims (a hallucination problem). Each pattern has a different fix.",
+      "quiz": {
+        "question": "Across 500 threads, a model scores `made_progress` 92%, `finished_request` 48%, `tool_calls_support_claims` 90%. What is the most likely problem?",
+        "options": [
+          "The model hallucinates results it never fetched",
+          "The model stops early \u2014 a stopping / persistence problem, not a capability one",
+          "The tools are broken",
+          "The judge is miscalibrated"
+        ],
+        "answer": 1,
+        "explain": "High progress and high claim support with low completion means the agent does real, honest work and then quits before the end. Look at stop conditions, `recursion_limit`, and whether the prompt rewards 'asking the user' too early. Hallucination would show up as low claim support; broken tools as low progress."
+      }
+    },
+    {
+      "id": "2026-12-17-25",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "raven-1-trajectory-model",
+      "title": "LangChain's raven-1 (Dec 16): a *trajectory model* that answers plain-English questions about an agent run \u2014 'did it loop?', 'was the user frustrated?' \u2014 at 90% of Opus 5.5's accuracy for ~450\u00d7 less.",
+      "body": "It is not a judge prompt: you attach it as a LangSmith online evaluator, type up to ten questions, and it returns an answer per question with evidence. On LangChain's benchmark of 23,767 question/answer pairs it scored 77.3 at $1.14 per 1,000 trajectories versus Opus 5.5's 85.3 at $497. Free in LangSmith online evaluators until 31 December; also on OpenRouter as `langchain/raven-1`.",
+      "why": "The first purpose-built judge for *trajectories* rather than answers \u2014 and a concrete number for the 'judge cost' line in your observability budget.",
+      "source": "https://www.langchain.com/blog/raven-1-evaluating-agent-trajectories"
+    },
+    {
+      "id": "2026-12-17-26",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "raven-1-projection-decision",
+      "title": "How raven-1 reads a 6.6M-token trajectory: a 70M-parameter *projection* model scores every 128-token chunk against the questions, keeps the top chunks in order, and a pruned 35B MoE *decision* model answers from that view.",
+      "body": "The expensive model never sees the whole run. The projection step is a learned retriever: it cuts a 23,300-token example to 1,400 tokens *before* decoding. The decision model (Qwen3.6-35B-A3B with 8 of 40 layers removed) answers all questions in one pass and reuses the trajectory KV cache across them. The trade: anything the chunk scorer ranks low never reaches the judge.",
+      "why": "Same shape as RAG \u2014 retrieve, then reason \u2014 applied to *evaluation*. Cheap selection in front of an expensive reader is the pattern to steal.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "t",
+            "label": "trajectory (up to millions of tokens)"
+          },
+          {
+            "id": "p",
+            "label": "projection 70M: score 128-token chunks"
+          },
+          {
+            "id": "k",
+            "label": "top chunks, original order"
+          },
+          {
+            "id": "d",
+            "label": "decision MoE 35B: all questions, one pass"
+          },
+          {
+            "id": "o",
+            "label": "answers + evidence spans",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "t",
+            "p"
+          ],
+          [
+            "p",
+            "k"
+          ],
+          [
+            "k",
+            "d"
+          ],
+          [
+            "d",
+            "o"
+          ]
+        ],
+        "caption": "retrieve-then-judge: the reader only sees what the scorer kept"
+      },
+      "source": "https://www.langchain.com/blog/how-we-built-raven-1-million-token-trajectories"
+    },
+    {
+      "id": "2026-12-17-27",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "raven-1-evidence-spans",
+      "title": "raven-1 cites *where*: each answer carries evidence as `{text, sources: [{path, start, end}]}` \u2014 a JSONPath into the original messages plus code-point offsets, so LangSmith can highlight the exact tool result that justified the verdict.",
+      "body": "Because the decision model reads a compressed view, citations are mapped back onto the structured history before they are returned. On the internal benchmark 74.8% of spans matched the reference evidence \u2014 good enough to jump to, not good enough to trust blind. Shape below is illustrative.",
+      "why": "A score without a pointer is a number; a score with a span is a *debugging step*. Ask any judge you build for the same.",
+      "code": {
+        "lang": "json",
+        "src": "{\n  \"question\": \"Did the agent recover from a tool failure?\",\n  \"answer\": \"yes\",\n  \"evidence\": [{\n    \"text\": \"Retrying with a narrower date range\",\n    \"sources\": [{\"path\": \"$.messages[41].content\", \"start\": 0, \"end\": 36}]\n  }]\n}"
+      },
+      "source": "https://www.langchain.com/blog/how-we-built-raven-1-million-token-trajectories"
+    },
+    {
+      "id": "2026-12-17-28",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "feedback-config-range",
+      "title": "LangSmith (Dec 7\u201314): `create_feedback` now validates the score against the key's `feedback_config` \u2014 a `0.9` on a 1\u20135 scale raises instead of silently landing in the dashboard.",
+      "body": "A feedback key can declare its type and range (`continuous` with `min`/`max`, or `categorical` with allowed values). Until now a mis-scaled score was accepted and quietly corrupted averages; now the SDK rejects it at the call. Declare the config once per key and the contract is enforced for every evaluator, UI click and CLI upload.",
+      "why": "Mixed scales are the most common reason a feedback chart lies. Schema at the write side is cheaper than cleaning at the read side.",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-17-29",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "change-alert-window",
+      "title": "LangSmith change alerts now compare against up to *one week* earlier with evaluation windows up to one day \u2014 and require an explicit `threshold_window_minutes` and a positive `threshold_multiplier`.",
+      "body": "A *threshold* rule fires on an absolute number (error rate > 5%) and keeps its 60-minute window. A *change* rule fires on a ratio to the past: 'errors are 2\u00d7 the same hour yesterday'. The new limits let you compare like with like \u2014 Monday 9am to last Monday 9am \u2014 instead of to the quiet hour before.",
+      "quiz": {
+        "question": "You want an alert when the error rate is at least double the same hour one week earlier. Which rule is valid?",
+        "options": [
+          "Change rule: `threshold_window_minutes=60`, compare 7 days earlier, `threshold_multiplier=2`",
+          "Change rule: window 3 days, compare 14 days earlier, multiplier 2",
+          "Threshold rule: window 7 days, error rate > 2\u00d7",
+          "Change rule: window 60 minutes, compare 7 days earlier, multiplier 0"
+        ],
+        "answer": 0,
+        "explain": "Change rules accept windows up to one day and comparisons up to one week back, and need a positive multiplier. Option B exceeds both limits, C is a threshold rule (absolute value, 60-minute cap, no ratio), and D's multiplier of 0 is rejected."
+      },
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    },
+    {
+      "id": "2026-12-17-30",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "engine-stall-fallback",
+      "title": "LangSmith Engine's hosted chat budgets a model call in two layers: each *attempt* times out at 300 s, and a call stalled for 950 s in total falls back to another model \u2014 attempt timeout \u00d7 retries < fallback budget.",
+      "body": "Three attempts of 300 s fit under 950 s with room for backoff; the fallback only triggers when retries are exhausted. The same arithmetic belongs in your own stack: `ModelRetryMiddleware` owns the per-attempt timeout and count, `ModelFallbackMiddleware` owns what happens after, and the two numbers must be chosen together or the fallback fires mid-retry \u2014 or never.",
+      "why": "A concrete production example of the retry-vs-fallback ladder with real numbers \u2014 the kind interviewers ask you to *design*, not just name.",
+      "source": "https://docs.langchain.com/langsmith/changelog"
+    }
+  ]
+}
