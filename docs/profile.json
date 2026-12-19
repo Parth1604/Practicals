@@ -1,6 +1,6 @@
 {
   "learner": "Parth",
-  "updated": "2026-12-18",
+  "updated": "2026-12-19",
   "goal": "AI engineer: LangChain, LangGraph, RAG, agentic systems, MLflow, observability and evals",
   "known": [
     "langchain-vs-langgraph",
@@ -238,13 +238,7 @@
     "raven-1-evidence-spans",
     "feedback-config-range",
     "change-alert-window",
-    "engine-stall-fallback"
-  ],
-  "struggled_with": [
-    "langchain-vs-langgraph (initially felt too abstract \u2014 needs concrete analogies)",
-    "connecting chains, agents, multi-agent into one mental model"
-  ],
-  "next": [
+    "engine-stall-fallback",
     "pii-trace-visibility",
     "langsmith-hide-outputs",
     "graph-drained",
@@ -253,6 +247,22 @@
     "v1-api-sunset-brownouts",
     "deploy-env-secret-vs-plain",
     "multi-project-tracing"
+  ],
+  "struggled_with": [
+    "langchain-vs-langgraph (initially felt too abstract — needs concrete analogies)",
+    "connecting chains, agents, multi-agent into one mental model"
+  ],
+  "next": [
+    "cli-token-quadratic",
+    "cli-stderr-notice",
+    "timeout-idle-heartbeat",
+    "node-timeout-retry",
+    "step-timeout-deprecated",
+    "checkpoint-allowed-json-modules",
+    "openai-persistent-reasoning-items",
+    "cli-replay-fail-on",
+    "cli-verify-inconclusive",
+    "annotation-export-permission"
   ],
   "stack": [
     "LangChain",
