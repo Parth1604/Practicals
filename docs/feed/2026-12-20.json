@@ -1,0 +1,546 @@
+{
+  "date": "2026-12-20",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-12-20-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "Ask 'where does *memory* live?' A chain has none — you pass the history in every call and it is your job to store it. A graph has a *checkpointer*: the same `thread_id` brings the state back, and the node never sees a history argument.",
+      "body": "`chain.invoke({'history': msgs, 'q': q})` means *you* own a database of message lists somewhere. In LangGraph the state *is* the memory: `graph.invoke({'messages': [new]}, config={'configurable': {'thread_id': 't1'}})` loads the last checkpoint, merges the new message via `add_messages`, runs, saves. Delete the checkpointer and a graph behaves exactly like a chain — that is the whole difference.",
+      "why": "Interview one-liner: 'LCEL is stateless by design; LangGraph is stateful by default once you compile with a checkpointer.'"
+    },
+    {
+      "id": "2026-12-20-02",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "agent-ladder",
+      "title": "Each rung has a different *trace shape*: a chain is one span tree, an agent is a *repeating* subtree (model → tool → model), multi-agent is subtrees *nested inside* subtrees — read the shape before you read a single span.",
+      "body": "Open a LangSmith or MLflow trace and squint. A chain's tree has fixed depth and width: you can predict it from the code. An agent's tree is the same `model → tools` pair repeated N times — the question is *why N*. A multi-agent tree has a supervisor span whose children are whole agent trees of their own. The shape tells you which rung you are debugging before you open any payload.",
+      "why": "Most 'the agent is slow' tickets are solved by counting repeats in the trace, not by reading prompts.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "chain",
+            "label": "chain: fixed tree"
+          },
+          {
+            "id": "agent",
+            "label": "agent: repeated subtree ×N"
+          },
+          {
+            "id": "multi",
+            "label": "multi-agent: trees in trees"
+          },
+          {
+            "id": "q",
+            "label": "question the shape asks",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "chain",
+            "agent"
+          ],
+          [
+            "agent",
+            "multi"
+          ],
+          [
+            "chain",
+            "q"
+          ],
+          [
+            "agent",
+            "q"
+          ],
+          [
+            "multi",
+            "q"
+          ]
+        ],
+        "caption": "chain → 'which step?'; agent → 'why N loops?'; multi-agent → 'which worker, and who handed off?'"
+      }
+    },
+    {
+      "id": "2026-12-20-03",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "memory-store",
+      "title": "The Store is *cross-thread* memory with a namespace: `(user_id, 'prefs')` is readable from every conversation that user has, while the checkpointer only remembers *this* thread.",
+      "body": "A checkpointer answers 'where was this conversation?'. A Store answers 'what do we know about this person?'. Both are attached at `compile()`, and a node reaches the Store through `runtime.store`. The namespace tuple is the whole access model — put the user id first and a tenant can never read another tenant's memories by accident.",
+      "why": "The classic bug: stuffing user preferences into graph state, then wondering why a new thread forgot them.",
+      "code": {
+        "lang": "python",
+        "src": "from langgraph.runtime import Runtime\nfrom langgraph.store.memory import InMemoryStore\n\ndef recall(state, runtime: Runtime):\n    ns = (runtime.context.user_id, \"prefs\")\n    item = runtime.store.get(ns, \"profile\")          # None on first visit\n    return {\"prefs\": item.value if item else {}}\n\ndef remember(state, runtime: Runtime):\n    runtime.store.put((runtime.context.user_id, \"prefs\"), \"profile\", {\"tone\": state[\"tone\"]})\n\ngraph = builder.compile(checkpointer=saver, store=InMemoryStore())"
+      }
+    },
+    {
+      "id": "2026-12-20-04",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "remove-all-messages",
+      "title": "`RemoveMessage(id=REMOVE_ALL_MESSAGES)` is *clear, then append* in one return: `add_messages` empties the list first and then adds whatever follows it in the same list — so a summary can replace the whole history in one node.",
+      "body": "Without the sentinel you would have to emit one `RemoveMessage` per id — and you would miss messages added by a parallel node in the same super-step. With it, the reducer processes the list in order: wipe, then insert. Put a `SystemMessage` with the summary right after the sentinel and the next model call sees exactly one message.",
+      "why": "This is what `SummarizationMiddleware` does under the hood; knowing the primitive lets you write a custom compaction node.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_core.messages import RemoveMessage, SystemMessage\nfrom langgraph.graph.message import REMOVE_ALL_MESSAGES\n\ndef compact(state):\n    summary = summarise(state[\"messages\"])          # your own LLM call\n    return {\"messages\": [\n        RemoveMessage(id=REMOVE_ALL_MESSAGES),      # 1. wipe\n        SystemMessage(f\"Summary so far: {summary}\"),  # 2. append\n    ]}"
+      }
+    },
+    {
+      "id": "2026-12-20-05",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "rag-eval",
+      "title": "`FaithfulnessMetric` does not care whether the answer is *true* — it cares whether every claim is *supported by the retrieved context*. A correct fact the retriever never fetched is a faithfulness failure.",
+      "body": "DeepEval extracts claims from `actual_output`, then checks each one against `retrieval_context`. Score = supported claims / all claims. An answer that adds a true date from the model's own memory scores lower than an answer that stays inside the chunks — on purpose: in production you cannot tell 'true from memory' apart from 'hallucinated from memory'.",
+      "quiz": {
+        "question": "The question is 'When did the policy change?'. Retrieved context does not contain the date. The model answers '1 March 2026' — which happens to be correct. `FaithfulnessMetric` scores 0.0. What is the right fix?",
+        "options": [
+          "Lower the metric threshold — the answer was correct",
+          "Fix retrieval so the chunk with the date is fetched; the metric is doing its job",
+          "Switch to `AnswerRelevancyMetric`, which checks correctness",
+          "Add the date to the system prompt"
+        ],
+        "answer": 1,
+        "explain": "Faithfulness measures *groundedness*, not truth. A 0.0 here means the pipeline produced an answer the context cannot justify — today it was right by luck, tomorrow the same path hallucinates. Fix the retriever (chunking, hybrid search, k) so the evidence is present. `AnswerRelevancyMetric` checks whether the answer addresses the question, not whether it is correct either."
+      }
+    },
+    {
+      "id": "2026-12-20-06",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "model-fallback-middleware",
+      "title": "`ModelFallbackMiddleware` fires on *exceptions*, not on bad answers: a 429 or a 5xx switches models; a confident wrong reply does not. Order the list from 'same quality' to 'anything that answers'.",
+      "body": "The middleware wraps the model call; if it raises, the next model in the list is tried with the *same* messages. It never inspects content — a fallback for 'the answer was weak' is a grader plus a retry, a different pattern. Put the model that matches the primary's quality first, the cheap always-up one last.",
+      "why": "Pairs with `ModelRetryMiddleware`: retry handles a blip on the same provider, fallback handles a provider that is down.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.agents import create_agent\nfrom langchain.agents.middleware import ModelFallbackMiddleware\n\nagent = create_agent(\n    model=\"openai:gpt-5.5\",\n    tools=tools,\n    middleware=[ModelFallbackMiddleware(\n        \"anthropic:claude-sonnet-5-5\",   # first fallback: comparable quality\n        \"openai:gpt-5.5-mini\",           # last resort: cheap, always up\n    )],\n)"
+      }
+    },
+    {
+      "id": "2026-12-20-07",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "mlflow-compare-evaluations",
+      "title": "Comparing two evaluation runs is a *row-level* diff, not two averages: the rows that flipped from pass to fail are the regression, and they are rarely visible in a 0.86 → 0.84 headline.",
+      "body": "MLflow 3.18's `compare_evaluations()` lines up two runs on the same dataset by row and shows per-scorer deltas. Average-vs-average hides a swap: five rows fixed, five rows broken, same mean. The flipped rows are the ones you read — they tell you *what kind* of input the new prompt lost.",
+      "why": "Interview: 'how do you review a prompt change?' — 'row diff on a fixed dataset, read the flips, then look at the mean.'"
+    },
+    {
+      "id": "2026-12-20-08",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "retry-vs-fallback",
+      "title": "Three error classes, three responses: a *transient* error (timeout, 5xx) gets a retry on the same model; a *capacity* error (sustained 429) gets a fallback model; a *request* error (400, schema) gets neither — it is your bug.",
+      "body": "Retrying a 400 wastes money and hides the bug; falling back on a single timeout throws away the better model for a blip. The classification lives in `retry_on=` and in which exceptions the fallback middleware sees — and the provider's status code is the first thing to read.",
+      "quiz": {
+        "question": "Your agent gets `BadRequestError: tool schema invalid` from the primary model. `ModelRetryMiddleware(max_retries=3)` and `ModelFallbackMiddleware(backup)` are both configured. What is the best behaviour?",
+        "options": [
+          "Retry 3 times, then fall back — that is what the middleware does",
+          "Fall back immediately; the backup model may accept the schema",
+          "Neither — a 400 is deterministic; raise so the broken tool schema is fixed in code",
+          "Retry with a smaller schema"
+        ],
+        "answer": 2,
+        "explain": "A 400 is the same request producing the same rejection every time: retries cannot help and a fallback just hides the bug behind a different model. Configure `retry_on=` to exclude request errors and let it surface. Retries are for timeouts and 5xx; fallbacks are for a provider that is down or rate-limiting you for minutes."
+      }
+    },
+    {
+      "id": "2026-12-20-09",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "eval-datasets-in-ci",
+      "title": "The CI gate is three lines after `evaluate()`: `to_pandas()`, a mean over the feedback column, an `assert` — and `experiment_prefix=sha` is what lets you open the exact experiment that failed.",
+      "body": "`evaluate()` returns an `ExperimentResults`; `.to_pandas()` gives one row per example with `feedback.<evaluator name>` columns. The threshold lives in code, in the repo, reviewed like any test. The commit SHA in the prefix means a red build links to a LangSmith experiment you can click, compare, and annotate.",
+      "why": "Run it on the `test` split only; tuning on the split that gates releases is how gates stop meaning anything.",
+      "code": {
+        "lang": "python",
+        "src": "import os\nfrom langsmith import evaluate\n\nsha = os.environ[\"GITHUB_SHA\"][:7]\nres = evaluate(app, data=\"triage-test\", evaluators=[correct],\n               experiment_prefix=f\"ci-{sha}\")\ndf = res.to_pandas()\nscore = df[\"feedback.correct\"].mean()\nassert score >= 0.85, f\"eval gate failed: {score:.2f} (ci-{sha})\""
+      }
+    },
+    {
+      "id": "2026-12-20-10",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "durability-modes",
+      "title": "`durability='exit'` is 'checkpoint only when the run ends' — a crash mid-run leaves *no* checkpoint, so a resume is a re-run from the start, including every side effect that already fired.",
+      "body": "`sync` writes before each next step (safe, slowest), `async` overlaps the write with the next node (fast, a crash can lose one step), `exit` writes once at the end (fastest, a crash loses everything). The right mode is set by the most expensive thing a node does *to the outside world*.",
+      "quiz": {
+        "question": "A graph runs `charge_card → send_email → log_order` with `durability='exit'`. The process is killed during `send_email`. The operator calls `invoke(None, config)` to resume. What happens?",
+        "options": [
+          "The run resumes at `send_email`; the card is not charged again",
+          "The run resumes at `log_order`",
+          "There is no checkpoint to resume from; `charge_card` runs again",
+          "LangGraph raises `EmptyInputError`"
+        ],
+        "answer": 2,
+        "explain": "`exit` never wrote a checkpoint for this run, so there is nothing to resume: the thread is at its previous state and the whole graph executes again — the customer is charged twice. Any node with an irreversible side effect needs `sync` (or at least `async`) so the step after it starts from a saved state."
+      }
+    },
+    {
+      "id": "2026-12-20-11",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "async-subagents",
+      "title": "An *async* sub-agent is a background job with a handle: the orchestrator starts it, keeps talking to the user, and reads the result later — a *sync* sub-agent is a function call the parent waits on.",
+      "body": "Sync (`task` tool) isolates *context*: the parent only sees the final answer. Async isolates *time* as well: the lead agent's turn ends, the user gets a reply, and the sub-agent's result arrives as a new run when it finishes. Use async when the work is long and the user should not stare at a spinner; use sync when the next sentence depends on the result.",
+      "why": "Interview: 'how do you keep a chat agent responsive while it researches?' — async sub-agents, not threads."
+    },
+    {
+      "id": "2026-12-20-12",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "token-cost-tracking",
+      "title": "`input_tokens` already *includes* the cached ones: the cache-hit count is in `input_token_details['cache_read']`, and the bill is `(input − cache_read) × full + cache_read × cached` — not `input × full`.",
+      "body": "LangChain's `UsageMetadata` is a standard shape: `input_tokens`, `output_tokens`, `total_tokens`, plus `input_token_details` (`cache_read`, `cache_creation`) and `output_token_details` (`reasoning`). Providers price cached reads at roughly a tenth of fresh input, so a cost dashboard that ignores `cache_read` overstates spend on long system prompts by 5–10×.",
+      "quiz": {
+        "question": "`usage_metadata = {'input_tokens': 10000, 'output_tokens': 500, 'input_token_details': {'cache_read': 8000}}`. Full input price is $2/M, cached input $0.20/M, output $8/M. Cost of this call?",
+        "options": [
+          "$0.024 — 10k input at full price plus output",
+          "$0.0096 — 2k input at full, 8k at cached, plus output",
+          "$0.0056 — only uncached input is billed",
+          "$0.040 — cache reads are billed on top of input"
+        ],
+        "answer": 1,
+        "explain": "2,000 × $2/M = $0.004; 8,000 × $0.20/M = $0.0016; 500 × $8/M = $0.004 → $0.0096. Option A double-counts the cached tokens at full price; option D treats `cache_read` as extra tokens instead of a subset of `input_tokens`."
+      }
+    },
+    {
+      "id": "2026-12-20-13",
+      "bucket": "next",
+      "type": "code",
+      "topic": "cli-token-quadratic",
+      "title": "If tokens grow with the *square* of the call count, the cheapest fix is making each call's output smaller: `--jq` trims the JSON *before* it enters the context, so every later call re-sends a smaller history.",
+      "body": "Every CLI call's output is re-sent on every subsequent model call. A 4 KB `runs list` result costs 4 KB × (calls remaining). Trimming to the three fields the agent needs cuts the base of the quadratic — and `--jq` compiles the expression before the request, so a typo fails instantly instead of after a slow call.",
+      "why": "The same arithmetic applies to your own tools: a tool that returns 50 fields when the model uses 3 is a quadratic tax on the whole run.",
+      "code": {
+        "lang": "bash",
+        "src": "# full payload: ~4 KB per run, re-sent on every later call\nlangsmith runs list --project checkout --format json\n\n# trimmed: id, name, error — the three fields the agent acts on\nlangsmith runs list --project checkout --format json \\\n  --jq '[.[] | {id, name, error}]'"
+      }
+    },
+    {
+      "id": "2026-12-20-14",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "cli-stderr-notice",
+      "title": "stdout must stay *parseable*: a truncation warning printed to stdout breaks `jq`; the same warning on stderr as a JSON notice is readable by the agent and invisible to the pipe.",
+      "body": "The LangSmith CLI's rule: stdout is data (`--format json`, `[]` for empty), stderr carries notices like `{'notice': 'list truncated at limit'}`. An agent that only reads stdout sees a clean list and assumes it is complete — which is why the harness must surface stderr too.",
+      "quiz": {
+        "question": "Your agent runs `langsmith runs list --format json | jq '.[].id'` and gets 100 ids. The project has 2,000 failed runs. Where did the 'truncated' information go, and what is the fix?",
+        "options": [
+          "It was never emitted; add `--all`",
+          "It is on stderr as a JSON notice; capture stderr and page with the cursor",
+          "It is the last element of the stdout array",
+          "jq dropped it; remove the jq filter"
+        ],
+        "answer": 1,
+        "explain": "The truncation notice is written to stderr precisely so stdout stays a valid array for `jq`. The agent's tool wrapper must return stderr alongside stdout, and the fix for the data is the cursor the notice points to — not a flag that fetches 2,000 runs into the context."
+      }
+    },
+    {
+      "id": "2026-12-20-15",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "timeout-idle-heartbeat",
+      "title": "Two clocks on a node: `run_timeout` caps the *total* time, `idle_timeout` caps the time since the last *sign of progress* — and `refresh_on='heartbeat'` decides that only an explicit `runtime.heartbeat()` counts as progress.",
+      "body": "A node that streams tokens from a sub-model looks alive to a naive idle check even when the model is stuck in a loop. With `refresh_on='heartbeat'` the node author says *what* progress means — one call per completed sub-step — and a 30-second idle timeout fires when the loop stops advancing, regardless of chatter.",
+      "why": "This is the difference between 'the node is producing output' and 'the node is getting closer to done'."
+    },
+    {
+      "id": "2026-12-20-16",
+      "bucket": "next",
+      "type": "code",
+      "topic": "node-timeout-retry",
+      "title": "`set_node_defaults(timeout=...)` gives every node a clock; a per-node `timeout=` overrides it — and because a timeout is retryable, the budget for a node is `run_timeout × max_attempts`, which you should compute out loud.",
+      "body": "Defaults catch the node you forgot; the override is for the one that calls a slow API. `TimeoutPolicy(run_timeout=10)` with `RetryPolicy(max_attempts=2)` is a 20-second-plus node, not a 10-second one — write the product in a comment so the next reader does not promise a p99 the graph cannot keep.",
+      "code": {
+        "lang": "python",
+        "src": "from langgraph.graph import StateGraph\nfrom langgraph.types import RetryPolicy, TimeoutPolicy\n\nbuilder = StateGraph(State)\nbuilder.set_node_defaults(timeout=TimeoutPolicy(run_timeout=30))\n\nbuilder.add_node(\n    \"slow_api\", call_api,\n    timeout=TimeoutPolicy(run_timeout=10, idle_timeout=3),\n    retry_policy=RetryPolicy(max_attempts=2),   # worst case ≈ 2 × 10 s + backoff\n)"
+      }
+    },
+    {
+      "id": "2026-12-20-17",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "step-timeout-deprecated",
+      "title": "`step_timeout` was one clock over a whole super-step — parallel nodes shared it and a retry restarted none of it. Per-node `timeout=` is one clock *per node attempt*, which is why it can name the slow node and play nicely with retries.",
+      "body": "Under `step_timeout`, three parallel nodes racing one 30-second clock meant the fastest one could time out because the slowest one was late. Under per-node timeouts each has its own budget, the error names the node, and `RetryPolicy` restarts the clock. The migration is mechanical: move the number from `invoke()` to `set_node_defaults()`.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "old",
+            "label": "step_timeout: 1 clock per super-step"
+          },
+          {
+            "id": "shared",
+            "label": "parallel nodes share it"
+          },
+          {
+            "id": "new",
+            "label": "timeout=: 1 clock per node attempt"
+          },
+          {
+            "id": "named",
+            "label": "error names the node; retry resets clock",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "old",
+            "shared"
+          ],
+          [
+            "new",
+            "named"
+          ]
+        ],
+        "caption": "langgraph 1.3.4 deprecates the top path; set_node_defaults(timeout=...) is the drop-in"
+      }
+    },
+    {
+      "id": "2026-12-20-18",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "checkpoint-allowed-json-modules",
+      "title": "A checkpoint is *input* to your process: deserialising it can import classes. `allowed_json_modules` is the allow-list of what may be imported — and after langgraph-checkpoint 4.4.1 the old `lc=1` format can no longer skip it.",
+      "body": "LangChain's serialised objects carry a module path; a naive loader imports whatever is named. If a checkpoint store is shared, writable by another service, or restored from a backup you did not make, an attacker-controlled module path is remote code execution. The allow-list turns 'import anything named' into 'import only these'.",
+      "why": "Same reasoning as never `pickle.load`-ing untrusted bytes — a checkpoint DB is only trusted if nobody else can write to it."
+    },
+    {
+      "id": "2026-12-20-19",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "openai-persistent-reasoning-items",
+      "title": "With the Responses API the model's *reasoning* is an output item with an id. Carrying those items into the next call of a tool loop lets the model continue its plan instead of re-deriving it after every `ToolMessage`.",
+      "body": "Each tool-loop turn used to drop the reasoning: the model saw its own tool call and the result, but not *why* it chose that call. langchain-openai 1.8.11 keeps the reasoning items across turns, so a 6-step plan is thought once. Cost: those items are input tokens on every later call — the same quadratic that bites CLIs.",
+      "why": "Interview: 'why does an agent sometimes change strategy mid-task for no reason?' — often because its reasoning was never shown back to it."
+    },
+    {
+      "id": "2026-12-20-20",
+      "bucket": "next",
+      "type": "code",
+      "topic": "cli-replay-fail-on",
+      "title": "`langsmith replay` needs your app in one shape: *read the trace's inputs as JSON on stdin, exit 0 on success* — so the replay harness is a ten-line wrapper, and `--fail-on` turns a verdict into a red CI job.",
+      "body": "Replay re-runs failed production inputs through the fixed app and labels each one fixed, still failing, failing differently, or timed out. The app contract is language-agnostic on purpose: stdin in, exit code out. Put the wrapper next to your agent and point CI at it with `--fail-on` for the verdict you will not ship.",
+      "code": {
+        "lang": "python",
+        "src": "# replay_app.py — contract: inputs on stdin, exit 0 = success\nimport json, sys\nfrom my_agent import graph\n\ninputs = json.load(sys.stdin)                      # one trace's inputs\ntry:\n    out = graph.invoke(inputs, config={\"recursion_limit\": 25})\n    json.dump(out, sys.stdout, default=str)\n    sys.exit(0)\nexcept Exception as e:\n    print(repr(e), file=sys.stderr)\n    sys.exit(1)"
+      }
+    },
+    {
+      "id": "2026-12-20-21",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "cli-verify-inconclusive",
+      "title": "'Zero failures' is only evidence if failures were *expected*: at a 2% pre-fix rate you need ~150 runs before three failures would have shown up — fewer than that and `verify` says *inconclusive*, correctly.",
+      "body": "The rule is a minimum expected count: `runs × old_rate ≥ 3`. 60 runs × 2% = 1.2 expected failures, so seeing none proves nothing. This is the same reasoning as a release gate on a 20-row dataset: a clean pass on too few samples is silence, not success.",
+      "why": "Interview-grade statistics: before claiming a fix worked, compute how many failures you would have seen if it had not."
+    },
+    {
+      "id": "2026-12-20-22",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "annotation-export-permission",
+      "title": "A role update *replaces* the permission list — it does not merge. Any permission added to the product after the role was last saved is silently missing from that role until someone adds it by hand.",
+      "body": "`annotation-queues:export` is new; roles saved before it existed do not have it. Editing such a role through the API with the list you stored last quarter writes exactly that list, so the export permission is gone again. Treat custom roles as code: diff against the current permission catalogue before every write.",
+      "quiz": {
+        "question": "Reviewers could export annotation queues last month. Today the button is missing for them. Nobody touched export settings, but an admin renamed the 'reviewer' role yesterday via the API. Most likely cause?",
+        "options": [
+          "Export was removed from LangSmith",
+          "The rename call sent the old permission list, which predates `annotation-queues:export`",
+          "Reviewers need workspace admin to export",
+          "The CSV export is rate-limited"
+        ],
+        "answer": 1,
+        "explain": "A role update replaces the full permission set. The admin's call carried the list as it was when the role was first built — before the export permission existed — so the role lost it. Fix: re-add `annotation-queues:export`, and make the role-management script read the live permission list before writing."
+      }
+    },
+    {
+      "id": "2026-12-20-23",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "async-subagent-wake",
+      "title": "What happens when an async sub-agent finishes depends on what the orchestrator is doing: *idle* → it is woken with a new run; *paused on an approval* → the approval is left alone and the result waits for the human.",
+      "body": "Before each model call the orchestrator checks for finished tasks, so a result that lands mid-turn is picked up naturally. Between turns there are two cases. Idle means nobody is waiting, so a fresh run delivers the result. Paused on `interrupt()` means a human question is pending — waking the agent would clobber it, so the result queues behind the answer.",
+      "why": "A wake-up that interrupts an interrupt is how a user's 'approve?' prompt silently disappears.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "done",
+            "label": "async sub-agent finishes"
+          },
+          {
+            "id": "idle",
+            "label": "orchestrator idle"
+          },
+          {
+            "id": "paused",
+            "label": "orchestrator paused on approval"
+          },
+          {
+            "id": "wake",
+            "label": "new run delivers result",
+            "kind": "terminal"
+          },
+          {
+            "id": "wait",
+            "label": "result waits for the human's reply",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "done",
+            "idle"
+          ],
+          [
+            "done",
+            "paused"
+          ],
+          [
+            "idle",
+            "wake"
+          ],
+          [
+            "paused",
+            "wait"
+          ]
+        ],
+        "caption": "LangSmith Managed Agents' rule; the same two cases apply to any background task you bolt onto a HITL graph"
+      }
+    },
+    {
+      "id": "2026-12-20-24",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "agent-server-provider-error-codes",
+      "title": "Agent Server 0.21.0rc6 (Dec 16) returns a *stable error code* when a model provider rejects a request — so a client matches on the code, never on the wording of a message that a provider can change on Tuesday.",
+      "body": "Provider errors used to arrive as whatever text the SDK produced. A client that did `if 'rate limit' in msg` broke the day the provider reworded it. A code is a contract: `rate_limited` is retryable, `invalid_request` is not, and the human-readable message is for the log, not for the `if`.",
+      "why": "Same discipline as the CLI's exit codes and `ModelError.is_retryable`: classify once, at the boundary, in a field machines can read."
+    },
+    {
+      "id": "2026-12-20-25",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "outreach-budget",
+      "title": "LangChain's persistent-agent patterns (Dec 19): a proactive agent gets an *outreach budget* — at most one unsolicited offer per 24 h, only in working hours, a seven-day wait after an unanswered one — and it *records the offer before sending*; if the record fails, it does not send.",
+      "body": "Proactivity without a budget is spam. The post's rule set is a rate limiter plus a ledger at `/memories/user/proactivity.md`: write first, send second, and if the agent cannot tell when it last reached out, it stays quiet. A declined topic stays off-limits until the user reopens it.",
+      "why": "'Record before send' is the idempotency pattern from payments applied to attention — the ledger is what makes a retry safe.",
+      "source": "https://www.langchain.com/blog/patterns-for-building-persistent-agents"
+    },
+    {
+      "id": "2026-12-20-26",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "dreaming-memory-consolidation",
+      "title": "'Dreaming' (Dec 19): during a DM the agent appends short notes to a `buffer.md`; a nightly run consolidates them into `AGENTS.md` plus topic files — and *never* clears the whole buffer, because other conversations may be writing to it.",
+      "body": "The buffer separates 'what the person said' from 'what I inferred'. The nightly job replies `[quiet]` if the buffer is empty, leaves goals and playbook settings alone, keeps uncertain contradictions in the buffer, and verifies each save before deleting its source note. Scheduled runs have no Slack event, so the agent factory must select the user memory layer explicitly.",
+      "why": "Write-ahead buffer → batch consolidation is a database pattern; the twist is that the compactor is an LLM.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "dm",
+            "label": "DM turn"
+          },
+          {
+            "id": "buf",
+            "label": "/memories/user/buffer.md (append)"
+          },
+          {
+            "id": "night",
+            "label": "nightly run"
+          },
+          {
+            "id": "agents",
+            "label": "AGENTS.md + topic files",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "dm",
+            "buf"
+          ],
+          [
+            "buf",
+            "night"
+          ],
+          [
+            "night",
+            "agents"
+          ],
+          [
+            "night",
+            "buf"
+          ]
+        ],
+        "caption": "night → buf edge: delete only the notes whose save was verified; never truncate the file"
+      },
+      "source": "https://www.langchain.com/blog/patterns-for-building-persistent-agents"
+    },
+    {
+      "id": "2026-12-20-27",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "single-heartbeat-goals",
+      "title": "One heartbeat advances *all* goals (Dec 19): goals are files with a status and a next step, an hourly cron runs under the user's identity, and a `before_agent` middleware creates that cron on first contact — after listing schedules so it is never duplicated.",
+      "body": "The anti-pattern the post forbids is one polling schedule per goal: N goals become N crons that drift. Instead a single `metadata={'kind': 'heartbeat'}` schedule reads `/memories/user/goals/*.md`, advances what it can, and replies `[quiet]` otherwise. Creating it in middleware means the model never has to remember to set it up.",
+      "why": "Shape per the Managed Agents Schedules SDK; the pattern — list-then-create, one loop for many goals — ports to any scheduler.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.agents.middleware import before_agent\n\n@before_agent\ndef ensure_heartbeat(state, runtime):\n    existing = runtime.schedules.list(metadata={\"kind\": \"heartbeat\"})\n    if not existing:                               # list first: idempotent\n        runtime.schedules.create(\n            cron=\"0 * * * *\", new_thread=False,\n            metadata={\"kind\": \"heartbeat\"},\n            prompt=HEARTBEAT_PROMPT,               # 'advance goals, else [quiet]'\n        )\n    return None"
+      },
+      "source": "https://www.langchain.com/blog/patterns-for-building-persistent-agents"
+    },
+    {
+      "id": "2026-12-20-28",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "browser-handoff",
+      "title": "LangSmith Managed Agents' browser (write-up Dec 19): `browser_handoff` gives the *live* browser window to a person at a login or 2FA prompt — the password never enters the model's messages or traces, the handoff returns immediately, and the link expires after 15 minutes.",
+      "body": "Four tools: `browser_snapshot` reads the accessibility tree and assigns element ids, `browser_run` acts on those ids, `browser_screenshot` captures, `browser_handoff` yields control. The browser lives in a sandbox; by default each thread gets a fresh one, and `scope='user'` gives each signed-in person one browser whose logins carry across conversations.",
+      "quiz": {
+        "question": "The agent reaches a vendor portal's login page with SMS 2FA. Which design keeps credentials out of traces *and* lets the task continue?",
+        "options": [
+          "Ask the user to paste the password and code into the chat",
+          "Call `browser_handoff`; the user signs in in the live window; the agent continues afterwards",
+          "Store the password in the agent's memory layer",
+          "Take a `browser_screenshot` and ask the user to read the code"
+        ],
+        "answer": 1,
+        "explain": "Anything typed into the chat becomes a message, a checkpoint and a trace. Handoff moves the secret step to the human in the browser itself; the model only sees that the page changed. `scope='user'` then keeps that login for the person's later threads so the handoff is not repeated every time."
+      },
+      "source": "https://www.startuphub.ai/ai-news/artificial-intelligence/2026/langsmith-agents-can-now-hand-you-the-browser"
+    },
+    {
+      "id": "2026-12-20-29",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "cli-destructive-no-tty",
+      "title": "LangSmith CLI (Dec 17): every destructive command asks for confirmation, and *without a terminal it refuses* — piping `y` does not work; the agent must stop, check with the user, and rerun with `--yes`.",
+      "body": "An agent runs commands with no TTY, so a classic `[y/N]` prompt either hangs or is auto-answered by a pipe. The CLI's choice: detect no-TTY, refuse, and print an instruction aimed at the agent. `--yes` is then an explicit, loggable decision in the transcript rather than a reflex. Credentials sit in the OS keychain, so the agent never sees them either.",
+      "why": "Design rule for your own tools: a destructive action should require a token the model cannot produce by accident.",
+      "source": "https://www.langchain.com/blog/building-a-cli-for-coding-agents"
+    },
+    {
+      "id": "2026-12-20-30",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "cli-named-commands-benchmark",
+      "title": "Named commands vs a raw `langsmith api` escape hatch (Dec 17 benchmark): debugging tasks used **30–78% fewer tokens** with named commands, setting up an online evaluator *only* succeeded with them — but one setup task cost up to **9× more**, so the generic hatch stays.",
+      "body": "Fifteen tasks, each run twice: full CLI vs `api`-only. Named commands win where the agent must *analyse* (traces, runs, dashboards) because the output is pre-shaped; the generic call wins for rare one-off configuration where a named command's defaults fetch more than needed. The lesson for tool builders: cover the frequent paths by name, keep one escape hatch, and read the transcripts where the agent loses.",
+      "why": "Deferred tool loading, in CLI form: a few well-shaped commands beat an API surface the model has to reason about from scratch.",
+      "source": "https://www.langchain.com/blog/building-a-cli-for-coding-agents"
+    }
+  ]
+}
