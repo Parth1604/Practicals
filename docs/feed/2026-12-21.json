@@ -1,0 +1,648 @@
+{
+  "date": "2026-12-21",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-12-21-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "Ask 'can two steps run *at once*?' In a chain, `RunnableParallel` runs a dict of branches and hands you one dict. In a graph, two edges leaving one node run in the same *super-step* — and a reducer decides how their writes merge.",
+      "body": "The chain version is parallelism *you* arranged: the dict is the fan-out and the next step reads the merged dict. The graph version is parallelism the *topology* implies: `add_edge('plan', 'search')` plus `add_edge('plan', 'fetch')` means both run before anything downstream. The price is that both may write the same key, which is exactly why state keys have reducers.",
+      "why": "Interview framing: LCEL parallelism is a data structure; LangGraph parallelism is a scheduling rule over the graph."
+    },
+    {
+      "id": "2026-12-21-02",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "agent-ladder",
+      "title": "Each rung has a different *failure mode*: a chain fails at a step (you see the stack), an agent fails by *looping* (you see `recursion_limit`), multi-agent fails by *ping-pong* — two workers handing off to each other with no new state.",
+      "body": "Climb a rung and the failure stops looking like an exception. A chain's bug is an error in one Runnable. An agent's bug is usually a tool result that never changes the model's next decision, so it repeats until the limit. A multi-agent bug is a handoff cycle where each worker thinks the other owns the task. Each needs its own detector: a try/except, a loop counter, a handoff-count metric.",
+      "why": "Most 'the agent is broken' tickets are the second or third kind, and no stack trace will show them.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "c",
+            "label": "chain: raises at step N"
+          },
+          {
+            "id": "a",
+            "label": "agent: same tool call × N"
+          },
+          {
+            "id": "m",
+            "label": "multi-agent: A→B→A→B"
+          },
+          {
+            "id": "d",
+            "label": "detector",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "c",
+            "a"
+          ],
+          [
+            "a",
+            "m"
+          ],
+          [
+            "c",
+            "d"
+          ],
+          [
+            "a",
+            "d"
+          ],
+          [
+            "m",
+            "d"
+          ]
+        ],
+        "caption": "chain → exception handler; agent → loop/argument-repeat counter; multi-agent → handoffs-per-run metric"
+      }
+    },
+    {
+      "id": "2026-12-21-03",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "agentic-rag-control-flow",
+      "title": "Agentic RAG is one *back edge*: `grade` decides whether the retrieved chunks are good enough, and if not the graph goes to `rewrite` and *retrieves again* — a chain can only retrieve once.",
+      "body": "The nodes are ordinary: `retrieve` fills `docs`, `grade` sets `relevant` and bumps `tries`, `rewrite` replaces the query. The control flow is the only new thing: a conditional edge after `grade` and an edge from `rewrite` back to `retrieve`. The `tries` guard is not optional — without it a question the corpus cannot answer loops until `recursion_limit`.",
+      "why": "This is the canonical 'why LangGraph for RAG' answer: retrieval becomes a decision, not a step.",
+      "code": {
+        "lang": "python",
+        "src": "from langgraph.graph import StateGraph, START, END\n\ndef route(state):                      # runs after the 'grade' node\n    if state[\"relevant\"] or state[\"tries\"] >= 2:\n        return \"answer\"\n    return \"rewrite\"                   # loop: better query, retrieve again\n\ng = StateGraph(State)                  # nodes added above: retrieve/grade/rewrite/answer\ng.add_edge(START, \"retrieve\"); g.add_edge(\"retrieve\", \"grade\")\ng.add_conditional_edges(\"grade\", route, [\"answer\", \"rewrite\"])\ng.add_edge(\"rewrite\", \"retrieve\")      # the edge a chain cannot have\ng.add_edge(\"answer\", END)"
+      }
+    },
+    {
+      "id": "2026-12-21-04",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "overwrite-reducer",
+      "title": "`Overwrite(value)` is the escape hatch from a reducer: return `{'messages': Overwrite([...])}` and the key is *replaced*, not reduced — once, for this write only. The reducer is back next super-step.",
+      "body": "A reducer is a promise about *every* write to a key. Most of the time that is what you want; occasionally one node needs to reset the key entirely — a hard compaction, a test fixture, a rollback. `Overwrite` says 'bypass the reducer for this value' without changing the schema. It is a per-write decision, so other nodes keep appending safely.",
+      "why": "The alternative people reach for — a second key with no reducer — leaks into every consumer of the state."
+    },
+    {
+      "id": "2026-12-21-05",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "finish-reason-standard",
+      "title": "A standardised `finish_reason` tells you *why* the model stopped: `stop` is a clean end, `tool_calls` means act, `length` means the answer was *cut off* — and only one of those is a reason to call the model again with the same prompt.",
+      "body": "Providers used to spell this differently (`end_turn`, `max_tokens`, `STOP`). The standard field means one check works across models. The important case is `length`: the reply is truncated, so parsing it as JSON or treating it as complete is a bug waiting for a long answer.",
+      "quiz": {
+        "question": "A structured-output call returns `parsing_error` and the raw message has `finish_reason='length'`. What is the right fix?",
+        "options": [
+          "Retry the same call — the model was flaky",
+          "Raise `max_tokens` (or shrink the schema) — the output was truncated",
+          "Switch to a model with better JSON support",
+          "Add 'respond with valid JSON' to the system prompt"
+        ],
+        "answer": 1,
+        "explain": "`length` means the model hit the output limit mid-answer, so the JSON was never finished. Retrying with the same limit produces the same truncation; prompt wording cannot fix a cap. Give the model room, or reduce what you ask it to emit — and treat `length` as its own error class in middleware."
+      }
+    },
+    {
+      "id": "2026-12-21-06",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "hitl-synthetic-toolmessage",
+      "title": "Every `tool_call` needs a `ToolMessage` answer — *even a refusal*. Reject a pending call without writing one and the next model call is a provider 400, not a graceful 'the reviewer said no'.",
+      "body": "The model's last `AIMessage` carries `tool_calls`; the provider's API requires a result for each id before the conversation can continue. When a human rejects the action, you synthesise that result: a `ToolMessage` with the same `tool_call_id` and a short explanation. The model then *sees* the decision and can plan around it, instead of the run dying.",
+      "why": "This is what `HumanInTheLoopMiddleware` writes for you on `reject`; knowing the primitive lets you build custom review flows.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_core.messages import ToolMessage\n\ndef reject_pending(state):\n    last = state[\"messages\"][-1]              # AIMessage with tool_calls\n    return {\"messages\": [\n        ToolMessage(\n            content=\"Rejected by reviewer: do not retry this action.\",\n            tool_call_id=tc[\"id\"],\n        )\n        for tc in last.tool_calls             # one answer per call id\n    ]}"
+      }
+    },
+    {
+      "id": "2026-12-21-07",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "tool-runtime",
+      "title": "A `ToolRuntime` parameter is *invisible to the model*: it is stripped from the tool's JSON schema and injected at call time, carrying `state`, `store`, `context`, `tool_call_id` and `stream_writer` into the tool body.",
+      "body": "Tools need things the model should never choose — the current user id, the Store handle, the thread's state. Putting them in the signature as `runtime: ToolRuntime` keeps them out of the schema the model sees and out of the arguments it could hallucinate. Inside the tool, `runtime.context.user_id` is read-only config and `runtime.store` is cross-thread memory, exactly as in a node.",
+      "why": "Interview-grade distinction: the model picks *what* to do; the runtime supplies *who* and *where*."
+    },
+    {
+      "id": "2026-12-21-08",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "mlflow-issue-detection",
+      "title": "An MLflow *issue* is a cluster, not a trace: a group of failing traces with a shared hypothesis ('tool `lookup_order` returns empty for cancelled orders') and the evidence spans that support it.",
+      "body": "Issue detection runs scorers over sampled traces, groups the failures by what they have in common, and writes the hypothesis down with links to the traces. You confirm or dismiss it, fix the cause, then re-run the same scorers to see the cluster shrink. One issue can represent hundreds of traces, which is why it beats reading traces one by one.",
+      "why": "The unit of work for a production AI engineer is the issue, not the trace."
+    },
+    {
+      "id": "2026-12-21-09",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "verifier-calibration",
+      "title": "A verifier's score is only useful once you know its *confusion matrix on labelled data*: a judge that passes 95% of good answers but also passes 40% of bad ones is a cheerleader, not a gate.",
+      "body": "Calibration means running the judge over rows humans already labelled and measuring agreement in both directions. True-positive rate alone hides the failure that matters — bad outputs waved through. Reporting both rates with confidence bounds is what lets a judge earn the right to block a release.",
+      "quiz": {
+        "question": "You calibrate a 'response is complete' judge on 200 labelled rows: it agrees with humans on 96% of *good* answers and 55% of *bad* ones. A release gate wants 'no regression in completeness'. What do you do?",
+        "options": [
+          "Ship it — 96% agreement is excellent",
+          "Do not gate on it yet: 45% of incomplete answers would pass; tighten the rubric or add evaluation steps, then recalibrate",
+          "Lower the gate threshold to 0.5 to compensate",
+          "Use a bigger model as the judge and skip recalibration"
+        ],
+        "answer": 1,
+        "explain": "The gate's job is catching bad answers, and this judge misses almost half of them. The 96% number measures the easy direction. Fix the judge (pinned rubric, few-shot examples of *bad*), re-run on the labelled rows, and only then let it block merges. A bigger model is a hypothesis, not a result — it still needs the same calibration run."
+      }
+    },
+    {
+      "id": "2026-12-21-10",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "multi-run-eval",
+      "title": "`evaluate(..., num_repetitions=N)` runs every example N times so the *spread* is a column, not a rumour — a 0.80 pass rate from one run could be 0.72–0.88 from five.",
+      "body": "LLM outputs are stochastic; one run is one sample. With repetitions, LangSmith shows the mean and the standard deviation per example, so you can see which rows flip and whether a prompt change moved the mean or just rolled the dice. The cost is linear in N, which is why you do it on the small dev split.",
+      "quiz": {
+        "question": "Prompt v2 scores 0.84 and v1 scored 0.80 on one run each over 50 examples. Before claiming an improvement, what is the cheapest decisive step?",
+        "options": [
+          "Run both with `num_repetitions=5` and compare means against the per-run spread",
+          "Add 500 more examples to the dataset",
+          "Ask a second judge model to score the same runs",
+          "Deploy v2 to 10% of traffic and watch"
+        ],
+        "answer": 0,
+        "explain": "A 0.04 gap on 50 rows is within typical run-to-run noise. Repetitions give you the variance directly for ~5× the cost of the eval, far cheaper than labelling 500 rows or a canary. If v2's mean beats v1's by more than the spread, you have a result; if not, you have learned the gap was noise — also a result."
+      }
+    },
+    {
+      "id": "2026-12-21-11",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "send-fanout",
+      "title": "Map-reduce in LangGraph is three parts: a `Send` *per item* from the router, N worker runs in one super-step, and a reducer (`operator.add`) on the output key that *joins* them — no explicit join node.",
+      "body": "The router returns a list of `Send('worker', {'item': x})`; every worker runs in parallel with its own input; each returns `{'results': [one]}`; the reducer concatenates in the order they finish. The node after `worker` runs once, when all workers are done — the super-step boundary is the join.",
+      "why": "Candidates often add a 'collect' node; the reducer already is the collect step.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "r",
+            "label": "router → [Send × N]"
+          },
+          {
+            "id": "w1",
+            "label": "worker(item 1)"
+          },
+          {
+            "id": "w2",
+            "label": "worker(item N)"
+          },
+          {
+            "id": "red",
+            "label": "reducer: results += [...]"
+          },
+          {
+            "id": "n",
+            "label": "next node (runs once)",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "r",
+            "w1"
+          ],
+          [
+            "r",
+            "w2"
+          ],
+          [
+            "w1",
+            "red"
+          ],
+          [
+            "w2",
+            "red"
+          ],
+          [
+            "red",
+            "n"
+          ]
+        ],
+        "caption": "fan-out = Send; fan-in = reducer + super-step boundary"
+      }
+    },
+    {
+      "id": "2026-12-21-12",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "post-hoc-trace-eval",
+      "title": "`mlflow.genai.evaluate(data=traces)` with no `predict_fn` scores what *already happened*: the outputs are in the traces, so the scorers run over production without calling your app again.",
+      "body": "Normally `evaluate` takes a dataset and a `predict_fn` and generates outputs. Hand it a DataFrame from `search_traces` instead and it reads inputs, outputs and retrieved context from the spans. This is how you score yesterday's traffic with a new judge, or re-score after a scorer change, with zero model calls to your agent.",
+      "why": "Online scorers sample *going forward*; post-hoc evaluation lets you ask a new question of the *past*.",
+      "code": {
+        "lang": "python",
+        "src": "import mlflow\nfrom mlflow.genai.scorers import Safety, RelevanceToQuery\n\ntraces = mlflow.search_traces(\n    filter_string=\"attributes.status = 'OK' AND tags.env = 'prod'\",\n    max_results=200,\n)\nmlflow.genai.evaluate(\n    data=traces,                      # no predict_fn: outputs already exist\n    scorers=[Safety(), RelevanceToQuery()],\n)"
+      }
+    },
+    {
+      "id": "2026-12-21-13",
+      "bucket": "next",
+      "type": "code",
+      "topic": "async-subagent-wake",
+      "title": "The open-source shape of an async sub-agent: start it as a background task, record a *handle* in the Store, and on completion decide — is the orchestrator idle (wake it with a new run) or paused on an interrupt (park the result)?",
+      "body": "The orchestrator node returns immediately with a 'working on it' message. A done-callback checks the thread's state: if `snapshot.next` is non-empty the thread is waiting on a human, so the result goes into the Store and nothing else happens; otherwise a fresh run is started with the result as a message. This is a sketch — Managed Agents does the same with `start_async_task` and its own scheduler.",
+      "why": "The rule to remember: a finished background job must never *resume* an interrupt it did not create.",
+      "code": {
+        "lang": "python",
+        "src": "import asyncio\nfrom langchain_core.messages import AIMessage, HumanMessage\nasync def start_research(state, runtime):\n    task = asyncio.create_task(researcher.ainvoke({\"q\": state[\"q\"]}))\n    task.add_done_callback(lambda t: on_done(state[\"thread_id\"], t.result()))\n    return {\"messages\": [AIMessage(\"Researching in the background.\")]}\n\ndef on_done(thread_id, result):\n    cfg = {\"configurable\": {\"thread_id\": thread_id}}\n    if graph.get_state(cfg).next:                       # paused on a human\n        store.put((\"jobs\",), thread_id, {\"result\": result}); return\n    graph.invoke({\"messages\": [HumanMessage(f\"[done] {result}\")]}, cfg)"
+      }
+    },
+    {
+      "id": "2026-12-21-14",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "async-subagent-wake",
+      "title": "Two things can be true at once: the sub-agent *finished* and the orchestrator is *waiting for a human*. The result is data; the interrupt is a question. Data must not answer the question.",
+      "body": "If the completion callback calls `invoke(Command(resume=...))`, the pending approval is consumed by a machine. If it calls `invoke(new_input)`, LangGraph treats it as a new turn on a paused thread and the interrupt is lost. The only safe move is to store the result and let the human's resume pick it up.",
+      "quiz": {
+        "question": "Orchestrator thread T is paused on `interrupt('Approve the refund?')`. Its async researcher sub-agent completes with a report. What should the completion handler do?",
+        "options": [
+          "`invoke(Command(resume=report))` so the thread continues",
+          "`invoke({'messages': [report]})` to append it",
+          "Store the report under T's id and do nothing to the thread; the next node after resume reads it",
+          "Cancel the interrupt and restart the thread with the report"
+        ],
+        "answer": 2,
+        "explain": "Option A answers the refund question with a research report. Option B sends new input to a paused thread, which discards the pending interrupt. Option D throws away the human's turn. Parking the result keeps the interrupt intact; after the human resumes, a node reads the Store and folds the report in."
+      }
+    },
+    {
+      "id": "2026-12-21-15",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "agent-server-provider-error-codes",
+      "title": "A stable error *code* sits between the provider and your client: the provider's message changes, the Agent Server's code does not — so retries, fallbacks and UI copy branch on the code.",
+      "body": "Provider errors are prose: 'Rate limit reached for gpt-6.1-sol', 'overloaded_error', 'context length exceeded'. The server maps them to a small fixed vocabulary and returns it next to the HTTP status. Your client never parses prose; it switches on the code and keeps the message only for logs.",
+      "why": "The same idea as `is_retryable` on `ModelError`: classify once, at the boundary, in code.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "p",
+            "label": "provider rejects (prose)"
+          },
+          {
+            "id": "s",
+            "label": "Agent Server maps → code"
+          },
+          {
+            "id": "c",
+            "label": "client: match code"
+          },
+          {
+            "id": "r",
+            "label": "retry / fallback / tell user",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "p",
+            "s"
+          ],
+          [
+            "s",
+            "c"
+          ],
+          [
+            "c",
+            "r"
+          ]
+        ],
+        "caption": "message → logs only; code → control flow"
+      }
+    },
+    {
+      "id": "2026-12-21-16",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "agent-server-provider-error-codes",
+      "title": "'Match on the code, never on the wording' has a corollary: an *unknown* code must have a default branch, because the vocabulary grows faster than your client.",
+      "body": "A client written against today's codes will meet a new one next quarter. If the default is 'crash', a new, perfectly retryable code takes down your UI. If the default is 'treat as fatal, show the message, log the code', nothing breaks and you learn about the new code from the logs.",
+      "quiz": {
+        "question": "Your client handles `rate_limited` (retry) and `context_too_long` (truncate). Tomorrow the server returns a new code `provider_unavailable`. Which client design was correct?",
+        "options": [
+          "`if code == 'rate_limited' ... elif code == 'context_too_long' ...` with no else",
+          "A dict of handlers with a default that logs the code and surfaces a generic error",
+          "Match on the message text instead — it is more descriptive",
+          "Treat every unknown code as `rate_limited` and retry"
+        ],
+        "answer": 1,
+        "explain": "Unknown must be a first-class case. A missing else raises `KeyError`-style failures in your own code; matching prose breaks whenever the provider rewords; retrying unknowns can hammer a provider that is down. The dict-with-default keeps the client safe and the new code visible in logs so you can add a handler deliberately."
+      }
+    },
+    {
+      "id": "2026-12-21-17",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "outreach-budget",
+      "title": "The outreach budget *fails closed*: if the agent cannot find when it last made an offer, it makes none. Not knowing is treated as 'too recent', not as 'never'.",
+      "body": "LangChain's persistent-agent pattern keeps offer history in a memory file. If that file is missing or unreadable, the safe assumption is that an offer may have gone out an hour ago. The same rule covers declined topics: they stay closed until the user reopens them. An agent that errs toward silence is one people keep in their Slack.",
+      "why": "Proactivity is a trust budget; you spend it only when the ledger is readable."
+    },
+    {
+      "id": "2026-12-21-18",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "outreach-budget",
+      "title": "Five checks before an unsolicited message: is there a finding worth it → inside working hours → no offer in 24 h → no unanswered offer in 7 days → topic not declined — and the record is written *before* the send.",
+      "body": "Each check is cheap and each one is a reason to stay quiet. The ordering matters only at the end: the ledger entry goes first so a crash between 'record' and 'send' costs one lost offer, never a duplicate one.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "f",
+            "label": "finding worth an offer?"
+          },
+          {
+            "id": "h",
+            "label": "working hours?"
+          },
+          {
+            "id": "b",
+            "label": "24h / 7-day budget ok?"
+          },
+          {
+            "id": "t",
+            "label": "topic not declined?"
+          },
+          {
+            "id": "rec",
+            "label": "write ledger entry"
+          },
+          {
+            "id": "s",
+            "label": "send (else [quiet])",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "f",
+            "h"
+          ],
+          [
+            "h",
+            "b"
+          ],
+          [
+            "b",
+            "t"
+          ],
+          [
+            "t",
+            "rec"
+          ],
+          [
+            "rec",
+            "s"
+          ]
+        ],
+        "caption": "any 'no' → [quiet]; record fails → do not send"
+      }
+    },
+    {
+      "id": "2026-12-21-19",
+      "bucket": "next",
+      "type": "code",
+      "topic": "dreaming-memory-consolidation",
+      "title": "A buffer note has *provenance*: a date, a source, and whether it is something the user *said* or something the agent *inferred* — so the nightly consolidation can trust the first kind and double-check the second.",
+      "body": "'User prefers short replies' can be a quote or a guess. Writing the distinction into the note at capture time costs nothing; recovering it a week later is impossible. The consolidation run then resolves corrections by date and keeps inferences that contradict statements in the buffer for a human to settle.",
+      "why": "Memory bugs are usually inference promoted to fact; this is the cheapest guard.",
+      "code": {
+        "lang": "python",
+        "src": "from datetime import date\n\ndef note(runtime, kind, text, inferred=False):\n    ns = (\"user\", runtime.context.user_id)\n    tag = \"(inferred) \" if inferred else \"(said) \"\n    line = f\"- {date.today()} [{kind}] {tag}{text}\"\n    buf = runtime.store.get(ns, \"buffer\")\n    lines = (buf.value[\"lines\"] if buf else []) + [line]\n    runtime.store.put(ns, \"buffer\", {\"lines\": lines})\n\n# note(rt, \"preference\", \"wants replies under 3 lines\")           # user said it\n# note(rt, \"lesson\", \"deploys happen Fridays\", inferred=True)      # agent guessed"
+      }
+    },
+    {
+      "id": "2026-12-21-20",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "single-heartbeat-goals",
+      "title": "A goal is a file with four fields — *status*, *desired outcome*, *current state*, *next step* — and the hourly heartbeat does one thing per active goal: execute the next step and rewrite the current state.",
+      "body": "The agent never polls a goal on its own timer; the single heartbeat reads every `active` goal, advances each by one step, and reports only meaningful progress or a blocker. A goal becomes `completed` when the completion criteria are met, `paused` when blocked on the user, `abandoned` when the user says so.",
+      "why": "One heartbeat for all goals is what keeps N goals from becoming N schedules.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "hb",
+            "label": "hourly heartbeat"
+          },
+          {
+            "id": "read",
+            "label": "read active goals/*.md"
+          },
+          {
+            "id": "step",
+            "label": "run each goal's next step"
+          },
+          {
+            "id": "upd",
+            "label": "rewrite state + next step"
+          },
+          {
+            "id": "out",
+            "label": "report or [quiet]",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "hb",
+            "read"
+          ],
+          [
+            "read",
+            "step"
+          ],
+          [
+            "step",
+            "upd"
+          ],
+          [
+            "upd",
+            "out"
+          ]
+        ],
+        "caption": "status ∈ active | paused | completed | abandoned"
+      }
+    },
+    {
+      "id": "2026-12-21-21",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "browser-handoff",
+      "title": "The handoff returns *immediately* on purpose: a blocked tool call would pin the worker and the thread until the human finished typing a 2FA code — so the tool hands over a link and the agent *waits for a signal*, like any other async job.",
+      "body": "A tool that blocks for minutes is an interrupt in disguise, without the checkpoint. Returning at once lets the run end cleanly, the user complete the login in their own time, and the agent be woken when the session is back. The 15-minute expiry bounds how long a live browser can sit unattended.",
+      "why": "Same lesson as async sub-agents: anything a human does takes longer than a request should live."
+    },
+    {
+      "id": "2026-12-21-22",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "cli-destructive-no-tty",
+      "title": "Consent needs a terminal: when `stdin` is not a TTY, a destructive command *refuses* instead of reading a `y` from the pipe — because a piped `y` is the agent's decision, not the user's.",
+      "body": "The CLI checks `isatty()`. Interactive → ask. Non-interactive with `--yes` → proceed, because a human wrote that flag into the command. Non-interactive without it → exit non-zero with a notice on stderr telling the agent to confirm with the user. The flag is the audit trail; the prompt is the fallback.",
+      "why": "Apply it to your own tools: any delete needs either a human at the keyboard or an explicit flag that a human had to type."
+    },
+    {
+      "id": "2026-12-21-23",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "cli-named-commands-benchmark",
+      "title": "The benchmark's shape is the lesson: named commands win on *tokens* for the common tasks, the generic `api` escape hatch wins on *coverage* — and the right CLI ships both, with the escape hatch documented as a last resort.",
+      "body": "Named commands encode the right calls, pagination and output shape, so the agent spends fewer tokens discovering them. The raw API path lets the agent do anything, including the one task nobody wrote a command for — at up to 9× the cost. Removing either makes a class of tasks impossible or expensive.",
+      "quiz": {
+        "question": "You are designing a CLI for agents. Logs show 90% of calls hit five named commands; the rest use `tool api <path>`. A teammate proposes deleting `tool api` to 'force good behaviour'. Best response?",
+        "options": [
+          "Agree — the escape hatch encourages token waste",
+          "Keep it, and mine the 10% for the next named commands to add",
+          "Delete it and add a flag that disables all named commands instead",
+          "Replace it with free-text natural-language commands"
+        ],
+        "answer": 1,
+        "explain": "The 10% is your roadmap: each cluster of raw-API usage is a named command waiting to be written. Removing the hatch makes those tasks fail outright until someone ships the command. The benchmark showed one setup task only *succeeded* via named commands and another was 9× cheaper via the hatch — both paths earn their place."
+      }
+    },
+    {
+      "id": "2026-12-21-24",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "goals-vs-tasks",
+      "title": "A *goal* has an outcome and completion criteria; a *task* has a schedule. 'Get the vendor contract signed' is a goal the heartbeat advances; 'post the morning brief at 7:30' is a task on a cron — never a goal.",
+      "body": "Mixing them breaks both: a recurring task as a goal never completes, so it sits in `active` forever and eats heartbeat attention; a goal as a cron runs when the clock says so, not when there is a next step to take. The persistent-agent pattern reads the user's original request to decide which one it is.",
+      "why": "Interview-ready definition: goals are state machines, tasks are timers."
+    },
+    {
+      "id": "2026-12-21-25",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "watch-mode-trigger-all",
+      "title": "Watch mode (LangChain, Dec 19): a Slack channel with `trigger_mode='all'` starts a run on *every* message — and the instructions make `[quiet]` the default reply, so the agent speaks only on a direct question, a mention, or something it can add.",
+      "body": "The alternative — triggering only on mentions — means the agent never sees context. Triggering on everything and answering almost nothing gives it the whole conversation at the cost of one cheap run per message. The agent's `schedule` tool takes exactly one of `in_minutes` (a one-off check-in) or `cron` (recurring), so 'remind me in 20 minutes' and 'every weekday' are the same tool with different fields.",
+      "why": "Reading everything and replying rarely is the pattern behind every good persistent Slack agent.",
+      "source": "https://www.langchain.com/blog/patterns-for-building-persistent-agents"
+    },
+    {
+      "id": "2026-12-21-26",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "checkin-ownership",
+      "title": "Who *owns* a check-in depends on where it was asked for: in a channel the agent owns it and anyone there can see or cancel it; in a DM the person owns it and it runs *as them*.",
+      "body": "Ownership decides identity and visibility. A channel check-in is shared infrastructure — it runs with the agent's own access and is listed for everyone in the channel. A DM check-in inherits the requester's permissions through Agent Auth, so it can read their calendar but nobody else can see it exists.",
+      "source": "https://www.langchain.com/blog/patterns-for-building-persistent-agents",
+      "quiz": {
+        "question": "Alice asks in #platform: 'check this PR for review comments every 30 minutes.' Later Bob, also in #platform, wants it stopped. What happens?",
+        "options": [
+          "Only Alice can cancel it — she created it",
+          "Bob can cancel it: channel check-ins are owned by the agent and visible to the channel",
+          "The agent refuses because Bob is not the PR author",
+          "It cannot be cancelled until it fires once"
+        ],
+        "answer": 1,
+        "explain": "Channel-scoped check-ins belong to the agent, not the requester, precisely so a channel is not haunted by schedules only one person can see. The same request in Alice's DM would be hers alone and would run with her identity. Design rule: the scope of the request is the scope of the ownership."
+      }
+    },
+    {
+      "id": "2026-12-21-27",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "scheduled-playbook-skill",
+      "title": "A *skill* as a scheduled playbook (Dec 19): the morning-brief skill is read-only, posts only to the user's DM, defaults to weekdays 07:30, *skips the day if the first meeting already started*, and learns per-user preferences like the send time.",
+      "body": "Packaging repeated work as a shared skill means an improvement reaches every user who adopted it. Adoption is one sentence ('set up the morning routine'); the schedule is a cron, a timezone and a playbook name. The read-only constraint is the safety story: a brief that cannot accept, decline or send anything cannot do damage at 7:30 while you sleep.",
+      "source": "https://www.langchain.com/blog/patterns-for-building-persistent-agents",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "adopt",
+            "label": "user: 'set up the morning routine'"
+          },
+          {
+            "id": "sched",
+            "label": "cron + tz + playbook"
+          },
+          {
+            "id": "run",
+            "label": "07:30 weekday run"
+          },
+          {
+            "id": "guard",
+            "label": "first meeting started? → skip"
+          },
+          {
+            "id": "post",
+            "label": "DM brief (read-only)",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "adopt",
+            "sched"
+          ],
+          [
+            "sched",
+            "run"
+          ],
+          [
+            "run",
+            "guard"
+          ],
+          [
+            "guard",
+            "post"
+          ]
+        ],
+        "caption": "learned prefs: skipped meetings, send time"
+      }
+    },
+    {
+      "id": "2026-12-21-28",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "agent-swarm-subagents",
+      "title": "Agent swarms (Dec 19): a lead agent plus three named async sub-agents — `researcher` (one question, cites sources), `reviewer` (checks a draft before it goes out), `clone` (forked from the conversation so far, in its own thread) — and a built-in `general-purpose` one that inherits the lead's model, tools and skills.",
+      "body": "The lead stays responsive to the user while sub-agents run in the same deployment and report back. Each custom sub-agent's `description` is what tells the lead when to pick it. Team policy lives in `instructions.md` — for example, 'a reviewer must check any report before it is sent' — so the pattern is enforced by prompt, not by code.",
+      "why": "The `clone` is the interesting one: context isolation *with* the context — same history, separate thread, separate token budget.",
+      "source": "https://www.langchain.com/blog/patterns-for-building-persistent-agents"
+    },
+    {
+      "id": "2026-12-21-29",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "memory-layer-scheduled-runs",
+      "title": "Two consolidation rules worth copying (Dec 19): leave an *uncertain contradiction* in the buffer rather than resolving it silently, and *verify each save before removing its source note* — and because a scheduled run carries no Slack event, the agent factory must select the user-memory layer explicitly.",
+      "body": "The nightly 'dreaming' run starts from nothing: no message, no channel, no user object. If the memory layer is chosen from the incoming event, a scheduled run gets *no* memory and consolidates into the void. Making the layer an explicit choice in the factory fixes it. The contradiction rule is a humility rule: two notes that disagree and cannot be ordered by date stay visible until a conversation settles them.",
+      "why": "Every memory system eventually has to decide what to do with a conflict; 'keep both, ask later' is the only answer that never loses data.",
+      "source": "https://www.langchain.com/blog/patterns-for-building-persistent-agents"
+    },
+    {
+      "id": "2026-12-21-30",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "model-profiles-models-dev",
+      "title": "langchain-openai 1.8.11 (Dec 17): model *profiles* are refreshed from models.dev — profiles for models removed upstream are *dropped*, and per-model reasoning-effort levels are preserved — so `model.profile` is the place to ask what a model can do before you ask it to do it.",
+      "body": "A profile is a dict of capabilities: context size, tool calling, structured output, reasoning. Middleware and `create_agent` read it to decide, for example, whether native structured output is available. The refresh means a model id that models.dev retired may now have no profile at all — check for `None` before indexing, and treat an empty profile as 'assume nothing'.",
+      "why": "The retired-profile case is the one that bites in production: a pinned model id that quietly lost its capabilities map.",
+      "source": "https://releasebot.io/updates/langchain-ai",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.chat_models import init_chat_model\n\nmodel = init_chat_model(\"openai:gpt-6.1-sol\")\np = model.profile or {}                       # None if the id has no profile\n\nprint(p.get(\"max_input_tokens\"))              # budget before you build the prompt\nprint(p.get(\"tool_calling\"), p.get(\"structured_output\"))\nprint(p.get(\"reasoning_output\"), p.get(\"reasoning_effort_levels\"))\n\nif not p:                                     # retired or unknown model id\n    raise RuntimeError(\"no model profile: pin a known model id\")"
+      }
+    }
+  ]
+}
