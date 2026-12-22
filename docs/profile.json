@@ -1,6 +1,6 @@
 {
   "learner": "Parth",
-  "updated": "2026-12-21",
+  "updated": "2026-12-22",
   "goal": "AI engineer: LangChain, LangGraph, RAG, agentic systems, MLflow, observability and evals",
   "known": [
     "langchain-vs-langgraph",
@@ -264,13 +264,7 @@
     "single-heartbeat-goals",
     "browser-handoff",
     "cli-destructive-no-tty",
-    "cli-named-commands-benchmark"
-  ],
-  "struggled_with": [
-    "langchain-vs-langgraph (initially felt too abstract \u2014 needs concrete analogies)",
-    "connecting chains, agents, multi-agent into one mental model"
-  ],
-  "next": [
+    "cli-named-commands-benchmark",
     "goals-vs-tasks",
     "watch-mode-trigger-all",
     "checkin-ownership",
@@ -278,6 +272,19 @@
     "agent-swarm-subagents",
     "memory-layer-scheduled-runs",
     "model-profiles-models-dev"
+  ],
+  "struggled_with": [
+    "langchain-vs-langgraph (initially felt too abstract \u2014 needs concrete analogies)",
+    "connecting chains, agents, multi-agent into one mental model"
+  ],
+  "next": [
+    "mlflow-traces-to-dataset",
+    "mlflow-gateway-exclude-content",
+    "sandbox-client-merge",
+    "raven-evaluator-one-call",
+    "secret-anonymizer-cache",
+    "service-account-federation",
+    "toolnode-call-name-config"
   ],
   "stack": [
     "LangChain",

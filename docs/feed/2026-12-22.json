@@ -1,0 +1,593 @@
+{
+  "date": "2026-12-22",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-12-22-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "Ask 'what is the *unit of testing*?' A chain is tested by calling it: one input dict in, one output out. A graph is tested *twice* — each node as a plain function with a dict, then the wiring with a checkpointer and `get_state()`.",
+      "body": "A chain has no seams: the only thing you can assert on is the final output, so a bad step is found by bisecting the pipe. A graph's nodes are ordinary functions that take a state dict and return a partial one — `assert grade({'docs': [], 'tries': 0}) == {'relevant': False, 'tries': 1}` needs no model, no graph, no checkpointer. The wiring gets its own test: run with `InMemorySaver`, call `get_state(config)`, and assert on `.next` and the state keys.",
+      "why": "Interview framing: LangGraph's node-as-function design is what makes agent logic unit-testable without mocking a whole run."
+    },
+    {
+      "id": "2026-12-22-02",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "agent-ladder",
+      "title": "Each rung has a different *state shape*: a chain's state is the dict *in flight* between steps, an agent's state is a `messages` list that only grows, multi-agent state is a list *per worker* plus the handoff keys they share.",
+      "body": "Climb a rung and 'what is the state?' gets a different answer. In a chain the state is transient — whatever the previous step returned, gone after the next. An agent keeps one `messages` list with a reducer, and the model reads all of it every turn. Multi-agent adds isolation: a worker's twenty tool calls stay in its own subgraph state, and only the shared keys (`task`, `result`, `next`) cross the boundary.",
+      "why": "Most 'why is the context so big?' problems are the second rung's state shape leaking into the third.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "c",
+            "label": "chain: dict in flight"
+          },
+          {
+            "id": "a",
+            "label": "agent: messages[] + reducer"
+          },
+          {
+            "id": "m",
+            "label": "multi-agent: state per worker"
+          },
+          {
+            "id": "s",
+            "label": "shared keys: task/result/next",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "c",
+            "a"
+          ],
+          [
+            "a",
+            "m"
+          ],
+          [
+            "m",
+            "s"
+          ]
+        ],
+        "caption": "transient → accumulating → isolated-with-a-shared-slice"
+      }
+    },
+    {
+      "id": "2026-12-22-03",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "react-pattern",
+      "title": "ReAct is one conditional edge: `should_continue` reads the *last* message — tool calls present → `tools`, none → `END` — and the edge from `tools` back to `model` is the loop.",
+      "body": "Everything else is plumbing. `call_model` invokes `llm.bind_tools(tools)` on the messages; `ToolNode` runs whatever the AI message asked for and appends `ToolMessage`s. The agent 'decides to stop' by emitting a message with no `tool_calls`. That is why `recursion_limit` is the only backstop: nothing else prevents a model that always asks for one more tool.",
+      "why": "`create_agent` builds exactly this graph; knowing the hand-rolled version is how you explain what the middleware hooks wrap.",
+      "code": {
+        "lang": "python",
+        "src": "from langgraph.graph import StateGraph, START, END, MessagesState\nfrom langgraph.prebuilt import ToolNode\n\ndef should_continue(state: MessagesState):\n    last = state[\"messages\"][-1]\n    return \"tools\" if last.tool_calls else END\n\ng = StateGraph(MessagesState)\ng.add_node(\"model\", call_model)      # llm.bind_tools(tools).invoke(messages)\ng.add_node(\"tools\", ToolNode(tools)); g.add_edge(START, \"model\")\ng.add_conditional_edges(\"model\", should_continue, [\"tools\", END])\ng.add_edge(\"tools\", \"model\")         # the loop"
+      }
+    },
+    {
+      "id": "2026-12-22-04",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "command-object",
+      "title": "`Command(update=..., goto=...)` lets a node *write state and pick the next node in one return* — the return annotation `Command[Literal['a', 'b']]` is what tells the compiler the edges exist.",
+      "body": "Without it you need two things: the node returns a partial state, and a separate routing function reads that state to choose a branch. With `Command` the decision lives next to the data it was made from. The `Literal` annotation is not decoration: LangGraph reads it to validate the graph and draw it — a target you forget to list is a compile-time error, not a runtime surprise.",
+      "why": "Grading, routing and retry-counting nodes all collapse into one function with `Command` — fewer nodes, same trace.",
+      "code": {
+        "lang": "python",
+        "src": "from typing import Literal\nfrom langgraph.types import Command\n\ndef grade(state) -> Command[Literal[\"answer\", \"rewrite\"]]:\n    ok = state[\"score\"] >= 0.7\n    return Command(\n        update={\"tries\": state[\"tries\"] + 1},\n        goto=\"answer\" if ok else \"rewrite\",\n    )\n\ng.add_node(\"grade\", grade)   # no add_conditional_edges: the annotation\n                             # declares the targets"
+      }
+    },
+    {
+      "id": "2026-12-22-05",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "node-caching",
+      "title": "`CachePolicy(ttl=...)` on a node is memoisation keyed on the node's *input state*: the same input within the TTL returns the saved output without running the node — across threads, not just within one.",
+      "body": "The cache is passed at compile time (`compile(cache=InMemoryCache())`) and the policy per node (`add_node('embed', f, cache_policy=CachePolicy(ttl=3600))`). The key is a hash of what the node receives, so a node that reads a whole `messages` list almost never hits; a node that receives `{'query': ...}` hits every time a user repeats a question. Design the state slice the node sees as narrowly as the cache key you want.",
+      "why": "This is the cheap win for retrieval and embedding nodes — and the reason to keep their input keys small and stable."
+    },
+    {
+      "id": "2026-12-22-06",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "store-ttl",
+      "title": "A Store TTL is *minutes*, and `refresh_on_read=True` turns it into a sliding window: every `get` or `search` pushes the expiry forward, so memory that is used stays and memory nobody reads ages out.",
+      "body": "`InMemoryStore(ttl={'default_ttl': 60*24*30, 'refresh_on_read': True})` is 'forget what nobody has touched for a month'. With `refresh_on_read=False` it is a hard expiry from the last write. The sweeper runs in the background on the Store, not in your graph, so expiry is not exact to the minute.",
+      "quiz": {
+        "question": "Store configured with `default_ttl=43200` (30 days) and `refresh_on_read=True`. A user's `prefs` item was written 90 days ago and your agent reads it every session, daily. Is it still there?",
+        "options": [
+          "No — TTL counts from the write, it expired after 30 days",
+          "Yes — every read refreshed the expiry, so it never went 30 days untouched",
+          "No — refresh_on_read only applies to `search`, not `get`",
+          "Yes — TTLs are ignored by `InMemoryStore`"
+        ],
+        "answer": 1,
+        "explain": "With `refresh_on_read=True` the clock restarts on every read, including `get`. The item only expires after 30 days with *no* reads. That is the behaviour you want for preferences; for something that must go stale on schedule (a cached price), set `refresh_on_read=False` so reads do not keep it alive."
+      }
+    },
+    {
+      "id": "2026-12-22-07",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "tool-artifacts",
+      "title": "`response_format='content_and_artifact'` splits a tool's return in two: `content` is the short text the *model* reads, `artifact` is the full object the *next node* reads — the 5,000 rows never enter the prompt.",
+      "body": "Invoke the tool with a `ToolCall` dict and you get a `ToolMessage` with both fields. Downstream code reads `msg.artifact`; the model only sees `msg.content`. This is the built-in version of context offloading for the common case where the big object is needed by code, not by the model.",
+      "why": "Interview answer to 'how do you keep a 2 MB tool result out of the context window?' — and it is one keyword argument.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_core.tools import tool\n\n@tool(response_format=\"content_and_artifact\")\ndef search_logs(query: str) -> tuple[str, list[dict]]:\n    \"\"\"Search logs. Returns a one-line summary for the model.\"\"\"\n    rows = db.query(query)                        # 5,000 rows\n    return f\"{len(rows)} rows; first: {rows[0]['msg']}\", rows\n\nmsg = search_logs.invoke({\"name\": \"search_logs\", \"args\": {\"query\": \"500\"},\n                          \"id\": \"call_1\", \"type\": \"tool_call\"})\nmsg.content     # what the model reads\nmsg.artifact    # the 5,000 rows, for the next node"
+      }
+    },
+    {
+      "id": "2026-12-22-08",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "langsmith-dataset-splits",
+      "title": "A split is a *tag on an example*, not a copy of the dataset: one example can sit in `train` and `smoke` at once, and `list_examples(splits=['test'])` is how `evaluate()` sees only the held-out rows.",
+      "body": "Splits exist so the prompt you iterate on is not graded by the rows you iterated against. Put the rows you look at while tuning in `train`, keep `test` for the number you report, and make a tiny `smoke` split for the PR gate so CI stays fast.",
+      "quiz": {
+        "question": "You tune a prompt against `evaluate()` on the whole dataset until it beats 0.85, then report 0.87 as the release score. What is wrong, and which fix uses splits correctly?",
+        "options": [
+          "Nothing — the dataset is the dataset",
+          "The reported score is fit to the rows you tuned on; iterate on `splits=['train']` and run `splits=['test']` once for the number you report",
+          "Clone the dataset before tuning so the original stays clean",
+          "Raise the threshold to 0.90 to compensate"
+        ],
+        "answer": 1,
+        "explain": "Tuning against the same rows you score on is train/test leakage with a prompt instead of weights — the 0.87 says how well you memorised those rows. Splits let one dataset serve both jobs: `train` is what you look at, `test` is what you report, and a change to the prompt should never be motivated by a `test` row."
+      }
+    },
+    {
+      "id": "2026-12-22-09",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "mlflow-search-traces",
+      "title": "`mlflow.search_traces(filter_string=...)` is the query layer under every MLflow eval loop: it returns a DataFrame of traces, and `attributes.status = 'ERROR'` or `tags.customer = 'acme'` is the whole filter language.",
+      "body": "The result has one row per trace with `request`, `response`, `spans` and any assessments, so the same DataFrame feeds a notebook, `mlflow.genai.evaluate(data=...)` for post-hoc scoring, or an evaluation dataset. Filtering on `assessments` lets you pull 'every trace a judge marked unfaithful' straight into a regression set.",
+      "why": "Today's fresh MLflow 3.19 card is about adding these traces to a dataset — this is the call that finds them.",
+      "code": {
+        "lang": "python",
+        "src": "import mlflow\n\ndf = mlflow.search_traces(\n    experiment_ids=[\"7\"],\n    filter_string=\"attributes.status = 'ERROR'\",\n    max_results=200,\n)\ndf[[\"trace_id\", \"request\", \"response\"]].head()\n# same DataFrame, no predict_fn: score what already happened\nmlflow.genai.evaluate(data=df, scorers=[Safety()])"
+      }
+    },
+    {
+      "id": "2026-12-22-10",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "runtime-context",
+      "title": "`context_schema` makes runtime context *typed*: a dataclass declared at graph build time, passed as `context=` on invoke, read as `runtime.context` in any node — never checkpointed, never shown to the model.",
+      "body": "State is what the graph computes and saves; context is what the caller knows at request time: user id, tier, locale, auth token. Keeping them apart means a replayed checkpoint does not carry yesterday's token, and a 'free vs pro' rule is a one-liner in the node instead of a state key the model could see.",
+      "why": "The question 'where does the user's permission level live?' has exactly one right answer in LangGraph 1.x, and this is it.",
+      "code": {
+        "lang": "python",
+        "src": "from dataclasses import dataclass\nfrom langgraph.graph import StateGraph\nfrom langgraph.runtime import Runtime\n@dataclass\nclass Ctx:\n    user_id: str; tier: str = \"free\"\n\ndef plan(state: State, runtime: Runtime[Ctx]):      # typed, never in state\n    return {\"limit\": 3 if runtime.context.tier == \"free\" else 20}\n\ng = StateGraph(State, context_schema=Ctx)\ng.compile().invoke({\"q\": \"...\"}, context=Ctx(user_id=\"u1\", tier=\"pro\"))"
+      }
+    },
+    {
+      "id": "2026-12-22-11",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "cost-attribution-tags",
+      "title": "Cost per customer is a *filter*, not a calculation: put `customer_id` in `config['metadata']` on every invoke, and LangSmith can group token usage by `metadata.customer_id` — metadata is key/value and inherited by every child run, tags are flat strings.",
+      "body": "The model never sees metadata, so it is free. Child runs — every tool call, every sub-agent — inherit it from the parent, so one line at the entry point attributes the whole trace tree. Tags work for booleans ('beta', 'nostream'); anything you will group or sum by belongs in metadata.",
+      "quiz": {
+        "question": "Finance wants monthly LLM cost per customer from LangSmith. Where should the customer id go?",
+        "options": [
+          "In the system prompt, so it appears in every trace",
+          "As a run tag, e.g. `tags=['acme']`",
+          "In `config={'metadata': {'customer_id': 'acme'}}` on the top-level invoke",
+          "As the `thread_id`"
+        ],
+        "answer": 2,
+        "explain": "Metadata is structured, filterable and inherited by child runs, so a single key at the entry point covers every model call in the tree and a `metadata.customer_id` group-by gives the number. A tag is a bare string with no key (grouping by 'all tags' is noise); the prompt costs tokens and is invisible to filters; `thread_id` is per conversation, not per customer."
+      }
+    },
+    {
+      "id": "2026-12-22-12",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "message-ids-default",
+      "title": "Every message gets an `id` *before* it reaches the reducer — `add_messages` assigns one if the model did not — and that id is the whole mechanism behind upsert, `RemoveMessage`, and editing a thread from outside.",
+      "body": "`add_messages` is 'append, unless a message with this id exists, then replace'. Without stable ids it would be `operator.add`. The id is also what the checkpointer keys on when you `update_state` with an edited message, what `RemoveMessage(id=...)` targets, and what streaming uses to stitch chunks into one message. If you build messages by hand, set `id=` yourself — a regenerated id is a duplicate, not an edit.",
+      "why": "Two bugs explained by one fact: 'my edit appended instead of replacing' and 'RemoveMessage did nothing'."
+    },
+    {
+      "id": "2026-12-22-13",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "goals-vs-tasks",
+      "title": "The test is 'what makes it *done*?' — a goal is done when an outcome holds (the contract is signed), a task is done when it *ran* (the brief was posted). Goals get a heartbeat; tasks get a cron.",
+      "body": "Mislabel and you get one of two failures: a goal on a cron fires on schedule whether or not the next step makes sense; a task modelled as a goal has no completion criteria and the heartbeat re-checks it forever. The persistent-agent patterns post keeps them in different stores for exactly this reason.",
+      "quiz": {
+        "question": "Which of these should be a *goal* (heartbeat-driven, has completion criteria) rather than a scheduled task?",
+        "options": [
+          "Post the sprint summary every Monday at 09:00",
+          "Get PR #412 merged — chase reviewers, fix CI, rebase as needed",
+          "Remind me at 15:00 to call the vendor",
+          "Every hour, check #alerts for new incidents"
+        ],
+        "answer": 1,
+        "explain": "Only the PR has an outcome that can be *achieved* and a next step that changes each time (ask for review → fix the failing job → rebase). The other three are 'do X at time T' — they are complete the moment they run, and the right next step never changes. A goal's heartbeat asks 'what is the next step now?'; a cron asks 'is it time?'"
+      }
+    },
+    {
+      "id": "2026-12-22-14",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "watch-mode-trigger-all",
+      "title": "`trigger_mode='all'` changes the economics of a channel: every message is a *run*, so the cost is messages × model calls, and the only thing standing between the agent and a reply storm is the instruction that `[quiet]` is the default.",
+      "body": "In mention mode the human decides when the agent runs; in watch mode the agent runs always and decides when to *speak*. That moves the policy from the trigger into the prompt: reply on a direct question, a mention, or something it can add; otherwise return the quiet marker and the run ends with no post. Budget it like any always-on consumer — a cheap model for the 'should I speak?' decision, the expensive one only after a yes.",
+      "why": "Watch mode is the first pattern where 'the agent ran' and 'the agent did something' come apart — your traces will show hundreds of silent runs."
+    },
+    {
+      "id": "2026-12-22-15",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "checkin-ownership",
+      "title": "Ownership decides *identity*: a channel check-in runs as the agent and uses the agent's access; a DM check-in runs as the person and uses theirs — so the same 'check this PR' can see different repositories depending on where it was asked.",
+      "body": "This is the act-as-user rule applied to scheduled work. In a DM there is exactly one person, so the run inherits their token and their permissions. In a channel there is no single person to impersonate, so the agent runs as itself, and whoever can see the channel can see and cancel the check-in. Design consequence: a check-in that needs private access must be created from a DM.",
+      "why": "Explains the support ticket 'my check-in works in DM but says the repo is not found in #platform'."
+    },
+    {
+      "id": "2026-12-22-16",
+      "bucket": "next",
+      "type": "code",
+      "topic": "scheduled-playbook-skill",
+      "title": "A scheduled skill has a *skip rule*, not just a schedule: the morning brief runs at 07:30 on weekdays — and does nothing if the first meeting already started, because a brief after the day began is noise.",
+      "body": "The schedule says when to wake; the skip rule says whether waking is useful. Put the rule in code the skill calls, with the user's preferences as input, so 'weekends too' or 'send at 08:00' are data, not prompt edits. The same shape fits any playbook: nightly digest skips if nothing changed, the on-call summary skips if there was no page.",
+      "why": "A skill that fires and posts regardless is a cron job with extra steps; the skip rule is what makes it a playbook.",
+      "code": {
+        "lang": "python",
+        "src": "from datetime import datetime\n\ndef should_run(now: datetime, meetings: list[dict], prefs: dict) -> bool:\n    if now.weekday() >= 5 and not prefs.get(\"weekends\"):\n        return False                          # weekdays by default\n    first = min((m[\"start\"] for m in meetings), default=None)\n    if first is not None and first <= now:\n        return False                          # the day already started\n    return True\n\n# the skill: if should_run(...): post_brief(user_dm, build_brief(...))"
+      }
+    },
+    {
+      "id": "2026-12-22-17",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "agent-swarm-subagents",
+      "title": "A swarm is a lead plus four *kinds* of sub-agent, each defined by what it inherits: `researcher` gets a question and must cite, `reviewer` gets a draft, `clone` gets the *whole conversation so far*, `general-purpose` gets the lead's model, tools and skills.",
+      "body": "Each sub-agent is an async job with a handle, so the lead keeps talking while they work. The design choice is inheritance: a researcher starts empty and is cheap; a clone starts with the full context and is expensive but needs no briefing. `general-purpose` is the fallback that inherits capability without context.",
+      "why": "'Which sub-agent?' is 'how much context does the job need?' — that question is the whole decision.",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "lead",
+            "label": "lead agent"
+          },
+          {
+            "id": "r",
+            "label": "researcher: one question, cites"
+          },
+          {
+            "id": "v",
+            "label": "reviewer: checks a draft"
+          },
+          {
+            "id": "c",
+            "label": "clone: forked conversation"
+          },
+          {
+            "id": "g",
+            "label": "general-purpose: inherits model+tools+skills"
+          },
+          {
+            "id": "store",
+            "label": "handles in Store",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "lead",
+            "r"
+          ],
+          [
+            "lead",
+            "v"
+          ],
+          [
+            "lead",
+            "c"
+          ],
+          [
+            "lead",
+            "g"
+          ],
+          [
+            "lead",
+            "store"
+          ]
+        ],
+        "caption": "context inherited: none → a draft → everything → capability only"
+      }
+    },
+    {
+      "id": "2026-12-22-18",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "agent-swarm-subagents",
+      "title": "`clone` is the expensive sub-agent on purpose: it forks the conversation *as it stands*, in its own thread, so a second hypothesis can be tried without re-explaining forty messages — and without polluting the lead's thread if it fails.",
+      "body": "A researcher would need the whole history pasted into its question; a general-purpose agent would have the tools but not the context. The clone's fork is a checkpointer copy, so it costs the lead's full context on every call — use it when the briefing would cost more than that.",
+      "quiz": {
+        "question": "The lead is 40 messages into debugging a flaky deploy and has one promising hypothesis. You want a parallel attempt at a *second* hypothesis that builds on everything found so far. Which sub-agent?",
+        "options": [
+          "`researcher` — give it the second hypothesis as a question",
+          "`clone` — fork the conversation so far into its own thread",
+          "`general-purpose` — it inherits the lead's tools",
+          "`reviewer` — it can check the first hypothesis"
+        ],
+        "answer": 1,
+        "explain": "The second attempt needs the 40 messages of evidence, not a one-line question. A clone starts with that context in a separate thread, so both attempts run in parallel and neither corrupts the other. A researcher or general-purpose agent would have to be re-briefed, and the briefing would be the lead's whole thread anyway."
+      }
+    },
+    {
+      "id": "2026-12-22-19",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "memory-layer-scheduled-runs",
+      "title": "Consolidation is a *three-step commit*: write the save, verify it landed, and only then delete the buffer note — and an uncertain contradiction is left in the buffer for a human, not resolved by the model.",
+      "body": "A nightly run has no Slack event to tell it which user it is working for, so it must select the memory layer explicitly before it reads the buffer. From there each note is handled like a transaction: consolidate into the topic file, read the file back to verify, remove the source note. A note that contradicts existing memory without a clear winner stays put with a flag.",
+      "why": "Memory bugs are silent — a note deleted before the save was verified is a fact the agent 'forgot' with no trace of why.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "sel",
+            "label": "select user-memory layer"
+          },
+          {
+            "id": "buf",
+            "label": "read buffer.md"
+          },
+          {
+            "id": "save",
+            "label": "write to topic file"
+          },
+          {
+            "id": "ver",
+            "label": "verify save"
+          },
+          {
+            "id": "del",
+            "label": "delete source note",
+            "kind": "terminal"
+          },
+          {
+            "id": "flag",
+            "label": "contradiction → leave + flag",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "sel",
+            "buf"
+          ],
+          [
+            "buf",
+            "save"
+          ],
+          [
+            "save",
+            "ver"
+          ],
+          [
+            "ver",
+            "del"
+          ],
+          [
+            "buf",
+            "flag"
+          ]
+        ],
+        "caption": "no delete before verify; no silent resolution of conflicts"
+      }
+    },
+    {
+      "id": "2026-12-22-20",
+      "bucket": "next",
+      "type": "code",
+      "topic": "model-profiles-models-dev",
+      "title": "`llm.profile` is a capability dict — `tool_calling`, `structured_output`, `max_input_tokens`, `reasoning_output` — and it is `None` when models.dev has no entry, so guard with `or {}` and check *before* the first request, not after the first 400.",
+      "body": "Profiles are refreshed from models.dev at release time, which is why a model retired upstream loses its profile. The pattern is: read the profile at startup, fail fast if a capability you depend on is missing, trim inputs to `max_input_tokens` before the request. A missing profile is 'unknown', not 'unsupported' — log it and fall back to your own config.",
+      "why": "This replaces the try/except around `bind_tools` that every team has written at least once.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain.chat_models import init_chat_model\n\nllm = init_chat_model(\"openai:gpt-5\")\np = llm.profile or {}                    # None when models.dev has no entry\nif not p.get(\"tool_calling\"):\n    raise RuntimeError(\"pick a model with tool calling\")\nif p.get(\"max_input_tokens\", 0) < 200_000:\n    docs = docs[:5]                      # trim before the request, not after a 400\nagent = llm.bind_tools(tools)"
+      }
+    },
+    {
+      "id": "2026-12-22-21",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "model-profiles-models-dev",
+      "title": "A profile that *disappears* after a package upgrade is a signal about the model, not the package: profiles for models removed upstream are dropped, which usually means the provider retired or renamed the model id.",
+      "body": "Because profiles are synced from models.dev, the profile table is a mirror of what providers currently list. Patching around a `None` profile with a hand-written capability dict hides the real problem — the model string you ship may stop working at the provider on its own schedule.",
+      "quiz": {
+        "question": "After upgrading to langchain-openai 1.8.11, `init_chat_model('openai:my-model').profile` returns `None` where it used to return a dict. Most likely cause, and the right response?",
+        "options": [
+          "A bug in the upgrade — pin the previous version",
+          "The model was removed from models.dev, likely retired upstream — verify the model id with the provider and move to a current one",
+          "Profiles are now opt-in — set `profile=True`",
+          "Nothing changed; `profile` is lazily loaded, call it twice"
+        ],
+        "answer": 1,
+        "explain": "The 1.8.11 notes say profiles are refreshed from models.dev and entries removed upstream are dropped. models.dev tracks provider catalogues, so a vanished profile is early warning that the id is deprecated. Pinning the old package keeps the stale profile and hides the deprecation until the provider returns a 404."
+      }
+    },
+    {
+      "id": "2026-12-22-22",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "watch-mode-trigger-all",
+      "title": "The quiet reply is a *tool result*, not an absence: a watch-mode run that decides to say nothing still ends with a message (`[quiet]`), so the trace shows a decision was made — a run with no output at all is indistinguishable from a crash.",
+      "body": "This is the difference between 'the agent chose silence' and 'the agent failed silently'. The marker is stripped before anything reaches Slack, but it stays in the trace, so a dashboard can count quiet runs, and an eval can ask whether the quiet decisions were right. Evaluate the *decision to speak* as its own metric: false positives are noise in the channel, false negatives are missed questions.",
+      "why": "Observability rule for always-on agents: every run must produce an explicit outcome, even when the outcome is nothing."
+    },
+    {
+      "id": "2026-12-22-23",
+      "bucket": "next",
+      "type": "code",
+      "topic": "checkin-ownership",
+      "title": "A check-in record carries four fields that the chat context decides for you: `scope`, `requested_by`, `run_as`, `cancellable_by` — and in a DM the last two are the same person.",
+      "body": "Writing the record explicitly makes the permission model testable: `run_as` is the identity every tool call uses, `cancellable_by` is who can stop it. For a channel the agent is the runner and anyone in the channel can cancel; for a DM the person is both. Store it next to the schedule so a later 'who is running this and why?' has an answer.",
+      "why": "Scheduled work outlives the conversation that created it; the record is the only thing that remembers the context.",
+      "code": {
+        "lang": "python",
+        "src": "from dataclasses import dataclass\nfrom typing import Literal\n@dataclass(frozen=True)\nclass CheckIn:\n    scope: Literal[\"channel\", \"dm\"]\n    requested_by: str\n    run_as: str            # identity every tool call uses\n    cancellable_by: str    # \"anyone-in:<channel>\" or the requester\n\ndef new_checkin(scope, user, channel=None):\n    if scope == \"dm\": return CheckIn(\"dm\", user, user, user)\n    return CheckIn(\"channel\", user, \"agent\", f\"anyone-in:{channel}\")"
+      }
+    },
+    {
+      "id": "2026-12-22-24",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "mlflow-traces-to-dataset",
+      "title": "MLflow 3.19.0 (Dec 21): production traces become regression tests in one hop — *issue detection* now runs from Python (start a run, inspect progress, read trace evidence) and traces from an experiment can be added straight into a single-turn evaluation dataset.",
+      "body": "The loop the release is built around: `search_traces` finds the failures, issue detection groups them into a hypothesis with evidence, and the traces behind an issue are added to a dataset so the fix is checked on every future `evaluate()`. Also in the release: `mlflow traces search` gains JSON Lines export with automatic pagination, `--enable-mcp` serves the tracking MCP tools over HTTP, and **Python 3.11 is now required** for `mlflow`, `mlflow-skinny` and `mlflow-tracing`.",
+      "why": "This is the MLflow version of LangSmith's investigate → replay → verify loop — same idea, traces as the raw material for tests.",
+      "source": "https://whatsnew.fyi/product/mlflow/releases/v3.19.0"
+    },
+    {
+      "id": "2026-12-22-25",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "mlflow-gateway-exclude-content",
+      "title": "MLflow 3.19.0 adds `exclude_content` on AI Gateway endpoints: *content-free tracing* — the span tree, timings and token counts are kept, prompts and completions are not — enforced at the gateway, so it covers every app behind it regardless of SDK.",
+      "body": "This is a third redaction layer and the only one that is not per-app. `PIIMiddleware` protects what the user sees; `hide_inputs`/`hide_outputs` on a client protects what one process sends to LangSmith; `exclude_content` on the gateway protects what any caller's trace contains, because the gateway is where the text flows through. The price is that content-free traces cannot be judged by an LLM scorer — you keep metrics, you lose evals on those spans.",
+      "quiz": {
+        "question": "Eight teams call models through one MLflow AI Gateway from different codebases and SDKs. Compliance wants no prompt or completion text in traces, for all of them, without touching each app. Which setting?",
+        "options": [
+          "`PIIMiddleware(strategy='redact')` in every agent",
+          "`Client(hide_inputs=fn, hide_outputs=fn)` in every service",
+          "`exclude_content` on the gateway endpoints",
+          "Set `MLFLOW_TRACING_ENABLED=false` everywhere"
+        ],
+        "answer": 2,
+        "explain": "Only the gateway sits in every request path, so only a gateway option applies to all eight apps at once. The middleware and client options are per-process and would need eight changes (and would miss any app not using those SDKs). Disabling tracing throws away latency and token data that compliance did not ask you to lose."
+      },
+      "source": "https://whatsnew.fyi/product/mlflow/releases/v3.19.0"
+    },
+    {
+      "id": "2026-12-22-26",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "sandbox-client-merge",
+      "title": "langsmith SDK 0.18.0 (Dec 17): `SandboxClient` is *deprecated* — sandboxes live on the main `Client` now — and sandbox memory gets a **7-day lifetime**, enforced per workspace by a flag and *warn-only by default*.",
+      "body": "One client for traces, datasets and sandboxes means one auth, one base URL, one set of retry settings. The lifetime is a retention policy with a soft launch: today a sandbox older than seven days produces a warning; when the workspace flag is turned on, it is enforced. The same release puts download links behind a 16-character token served from a stored copy, and shows elapsed duration in the Threads table.",
+      "quiz": {
+        "question": "Your long-running research agent has used the same sandbox for 9 days. You are on langsmith 0.18.0 and nobody has changed workspace settings. What happens by default?",
+        "options": [
+          "The sandbox is deleted at day 7 and the agent fails",
+          "A warning is emitted; the sandbox keeps working until the workspace flag enforces the limit",
+          "Memory is cleared but files are kept",
+          "Nothing — the lifetime only applies to new sandboxes"
+        ],
+        "answer": 1,
+        "explain": "The notes say the 7-day lifetime is enforced per workspace by flag and is warn-only by default. So the correct reaction is to design for it now — checkpoint results out of the sandbox, treat it as disposable — rather than to be surprised when the flag flips."
+      },
+      "source": "https://packagetrack.dev/pypi/langsmith"
+    },
+    {
+      "id": "2026-12-22-27",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "raven-evaluator-one-call",
+      "title": "langsmith SDK 0.17.0 (Dec 16): a **raven-1 trajectory evaluator is created in one call**, `wrap_mcp_server` now *rejects* anything that is not an MCP server, and annotation-queue `items.list` returns *bidirectional* cursor pages with `previous_cursor`.",
+      "body": "Three things for three parts of the stack. Evals: raven-1 as an online evaluator is a question plus a project, no judge prompt. Tracing: `wrap_mcp_server` used to accept any object and silently trace nothing — now it raises, which is a bug surfaced, not a breaking change. Pagination: `previous_cursor` lets a review UI go back without re-fetching from the start. Also: score validation now runs against explicit `feedback_config`, and async spans are recorded on the event loop when traces are batched.",
+      "why": "The raven-1 one-call evaluator is the production path for 'score every thread for loops' — the card from last week becomes a config line.",
+      "source": "https://packagetrack.dev/pypi/langsmith"
+    },
+    {
+      "id": "2026-12-22-28",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "secret-anonymizer-cache",
+      "title": "langsmith SDK 0.18.1 (Dec 21): the Python *secret anonymizer* now **caches by default**, with a configurable limit — the regex pass that scrubs keys and tokens from traces no longer re-scans identical payloads on every run.",
+      "body": "An anonymizer runs in the hot path of every trace export, so its cost is paid on every span. Caching the result for identical inputs makes repeated system prompts and repeated tool outputs nearly free to scrub; the limit bounds memory. The same release adds a CLI command to create run rules as evaluators, exposes audit logs and run queries in the CLI and MCP, lets annotation-queue items be deleted by run id, and replaces `projects update` with `projects update-v2`. 0.18.2 (same day) adds per-client tracing for the Claude Agent SDK.",
+      "why": "If tracing overhead showed up in your p99, the anonymizer was a likely cause — this release removes the usual fix (disabling it).",
+      "source": "https://packagetrack.dev/pypi/langsmith"
+    },
+    {
+      "id": "2026-12-22-29",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "service-account-federation",
+      "title": "LangSmith API (Dec 20): **service-account federation rules** — an external workload identity (a CI job, a cloud role) is mapped to a LangSmith service account by a rule, so no long-lived API key is stored — plus **bulk exports** with destinations and per-export run listings.",
+      "body": "Federation is the OIDC claim policy idea applied to machines: the rule says 'a token from this issuer with this subject acts as this service account'. The CI job presents its own short-lived token and gets LangSmith access for the duration of the run; rotate nothing, leak nothing. Bulk exports are the other half of the change: an export has a destination (object storage), and its runs are listable so a pipeline can poll for completion.",
+      "why": "Interview-grade answer to 'how do you give CI access to LangSmith without a secret in the repo?'",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "wl",
+            "label": "CI job (OIDC token)"
+          },
+          {
+            "id": "rule",
+            "label": "federation rule"
+          },
+          {
+            "id": "sa",
+            "label": "service account"
+          },
+          {
+            "id": "api",
+            "label": "LangSmith API",
+            "kind": "terminal"
+          },
+          {
+            "id": "exp",
+            "label": "bulk export"
+          },
+          {
+            "id": "dest",
+            "label": "destination bucket",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "wl",
+            "rule"
+          ],
+          [
+            "rule",
+            "sa"
+          ],
+          [
+            "sa",
+            "api"
+          ],
+          [
+            "api",
+            "exp"
+          ],
+          [
+            "exp",
+            "dest"
+          ]
+        ],
+        "caption": "no stored key: issuer + subject → service account; export → destination → runs you can poll"
+      },
+      "source": "https://aitoolchain.io/tools/langsmith/"
+    },
+    {
+      "id": "2026-12-22-30",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "toolnode-call-name-config",
+      "title": "langgraph-prebuilt 1.2.0 (Dec 18): `ToolNode` now passes the *tool call name* in the config it hands to each tool run — so a tool invoked under an alias, or shared logic behind several tool names, can tell which name the model actually used.",
+      "body": "Before this the tool body only knew its own function; a `search` function registered as both `search_docs` and `search_tickets` could not branch on which one was called without a wrapper per name. With the name in config, one implementation can route, log and bill per model-facing name — the same reason tool-call ids are in config: the tool needs to know the *call*, not just the *function*.",
+      "why": "Small change, useful for cost attribution and for MCP tool splits where many names share one handler.",
+      "source": "https://aitoolchain.io/tools/langgraph/"
+    }
+  ]
+}
