@@ -1,6 +1,6 @@
 {
   "learner": "Parth",
-  "updated": "2026-12-24",
+  "updated": "2026-12-25",
   "goal": "AI engineer: LangChain, LangGraph, RAG, agentic systems, MLflow, observability and evals",
   "known": [
     "langchain-vs-langgraph",
@@ -285,13 +285,7 @@
     "connection-scope-agent-vs-user",
     "claude-agent-sdk-tracing",
     "mlflow-evaluate-error-counts",
-    "gateway-budget-policies"
-  ],
-  "struggled_with": [
-    "langchain-vs-langgraph (initially felt too abstract \u2014 needs concrete analogies)",
-    "connecting chains, agents, multi-agent into one mental model"
-  ],
-  "next": [
+    "gateway-budget-policies",
     "written-vs-unwritten-rules",
     "honeypot-evals",
     "idempotent-agent-steps",
@@ -303,6 +297,18 @@
     "transcript-search-text",
     "pii-middleware-edited-messages",
     "runs-query-401-day-limit"
+  ],
+  "struggled_with": [
+    "langchain-vs-langgraph (initially felt too abstract — needs concrete analogies)",
+    "connecting chains, agents, multi-agent into one mental model"
+  ],
+  "next": [
+    "anthropic-structured-last-text-block",
+    "trace-run-end-inputs-once",
+    "deepagents-pinned-skill-permissions",
+    "remember-corrections-to-skills",
+    "skill-sources-concurrent",
+    "python-315-support"
   ],
   "stack": [
     "LangChain",
