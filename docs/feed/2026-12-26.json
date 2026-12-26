@@ -1,0 +1,563 @@
+{
+  "date": "2026-12-26",
+  "generated_by": "nightly-task",
+  "cards": [
+    {
+      "id": "2026-12-26-01",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "langchain-vs-langgraph",
+      "title": "Ask 'can it *pause*?' A chain cannot stop halfway: `invoke` either returns or raises. A graph can call `interrupt()` in a node, checkpoint, hand control to a human, and pick up days later with `Command(resume=...)` — the pause is a first-class state, not an exception.",
+      "body": "A chain is a function call: there is no place to park 'waiting for approval' except your own database and a second endpoint. In a graph the checkpointer *is* that database: `interrupt(payload)` raises `GraphInterrupt`, the super-step's writes are saved, and `graph.get_state(config).tasks[0].interrupts` shows what the graph is waiting for. The resume re-runs the node from its top, so everything before the `interrupt()` call must be cheap or idempotent.",
+      "why": "Interview line: 'LangChain composes calls; LangGraph composes *runs* — and a run can be suspended.' This is the one-sentence reason human-in-the-loop lives in LangGraph."
+    },
+    {
+      "id": "2026-12-26-02",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "agent-ladder",
+      "title": "Each rung has a different *cost shape*: a chain costs a fixed number of calls, an agent costs an *unknown* number of loops × a growing prompt, multi-agent multiplies that by the number of workers — budget middleware is where the ladder stops being free.",
+      "body": "A chain's bill is predictable: N steps, N prompts, you can price it before you run it. A ReAct agent's bill is `loops × (history so far)`, so it grows roughly with the square of the loop count. Multi-agent runs that same curve per worker and adds the supervisor's summaries on top. `ModelCallLimitMiddleware` and `ToolCallLimitMiddleware` are the budget; the gateway's per-minute budget policy is the backstop when the middleware is misconfigured.",
+      "why": "Pairs with the Dec 17 CLI token finding: 13+ calls cost 254K tokens median. The curve is the same whether the 'tool' is a CLI or a worker agent.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "c",
+            "label": "chain: N calls, fixed"
+          },
+          {
+            "id": "a",
+            "label": "agent: loops × history"
+          },
+          {
+            "id": "m",
+            "label": "multi-agent: × workers"
+          },
+          {
+            "id": "b",
+            "label": "budget middleware + gateway policy",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "c",
+            "a"
+          ],
+          [
+            "a",
+            "m"
+          ],
+          [
+            "m",
+            "b"
+          ]
+        ],
+        "caption": "predictable → quadratic → quadratic per worker"
+      }
+    },
+    {
+      "id": "2026-12-26-03",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "rag-chunking",
+      "title": "`RecursiveCharacterTextSplitter`'s `separators` list is a *priority order*: it tries to split on `\\n## ` first, falls back to paragraphs, then lines, then spaces — so a chunk ends at the most meaningful boundary that still fits `chunk_size`.",
+      "body": "The default separators are `['\\n\\n', '\\n', ' ', '']`, which know nothing about your document. Putting a heading marker first means every chunk starts at a section when it can, and `chunk_overlap` carries the last sentence of one chunk into the next so a fact split across the boundary survives in at least one of them. Measure with `len(c.page_content)` — chunks much smaller than `chunk_size` mean your top separator fires too often.",
+      "why": "Retrieval quality is mostly a chunking problem: a chunk that starts mid-sentence has no heading, no subject, and embeds as noise.",
+      "code": {
+        "lang": "python",
+        "src": "from langchain_text_splitters import RecursiveCharacterTextSplitter\n\nsplitter = RecursiveCharacterTextSplitter(\n    chunk_size=800, chunk_overlap=120,\n    separators=[\"\\n## \", \"\\n\\n\", \"\\n\", \" \"],   # best boundary first\n)\nchunks = splitter.create_documents(\n    [handbook_text], metadatas=[{\"src\": \"handbook.md\"}]\n)\nfor c in chunks[:3]:\n    print(len(c.page_content), c.page_content[:40].replace(\"\\n\", \" \"))"
+      }
+    },
+    {
+      "id": "2026-12-26-04",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "hybrid-search",
+      "title": "Reciprocal Rank Fusion merges BM25 and vector results by *rank*, not by score: each hit contributes `1 / (k + rank)`, so a document that is 3rd in both lists beats one that is 1st in one list and absent from the other — and the two scorers never need to be on the same scale.",
+      "body": "BM25 scores are unbounded, cosine scores live in [-1, 1]; adding them raw lets whichever has bigger numbers win. RRF throws the scores away and keeps only positions. `k` (usually 60) flattens the curve so rank 1 is not worth ten times rank 10. The practical win: exact identifiers (`ORD-1234`, error codes) come from BM25, paraphrases come from the embedding, and RRF lets both vote.",
+      "quiz": {
+        "question": "With RRF (k=60), doc A is rank 1 in BM25 and missing from the vector top-k; doc B is rank 3 in both. Which ranks higher after fusion, and why?",
+        "options": [
+          "A — a rank-1 hit always dominates",
+          "B — 2/(63) ≈ 0.0317 beats 1/(61) ≈ 0.0164; agreement across retrievers outweighs one top spot",
+          "They tie; RRF only counts how many lists a doc appears in",
+          "A — missing from one list counts as rank 0"
+        ],
+        "answer": 1,
+        "explain": "RRF sums `1/(k+rank)` per list. B gets `1/63 + 1/63 ≈ 0.0317`; A gets `1/61 ≈ 0.0164` plus nothing. A doc both retrievers like outranks a doc only one retriever likes — which is exactly the behaviour you want from 'hybrid'. Interview line: 'RRF fuses ranks so I never have to normalise BM25 against cosine.'"
+      }
+    },
+    {
+      "id": "2026-12-26-05",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "checkpointing",
+      "title": "`get_state_history()` is *time travel*: every checkpoint of a thread, newest first. Pick one, `update_state()` on *its* config to fork, then `invoke(None, forked)` — the original timeline is untouched and the fork runs from that point with your edit.",
+      "body": "Each `StateSnapshot` carries `values`, `next` (the nodes about to run) and a `config` whose `checkpoint_id` pins that moment. Calling `update_state` with that config writes a *new* checkpoint branching off it — the later checkpoints on the main line stay. `invoke(None, config)` means 'continue from here with no new input'. This is how you replay a failed run with a corrected tool result without re-running the expensive early nodes.",
+      "why": "Debugging story for interviews: 'the model hallucinated an id at step 4 — I forked the checkpoint before step 4, patched state, and replayed the last three nodes in two seconds'.",
+      "code": {
+        "lang": "python",
+        "src": "config = {\"configurable\": {\"thread_id\": \"t-42\"}}\nhistory = list(graph.get_state_history(config))   # newest first\nfor snap in history[:4]:\n    print(snap.next, snap.config[\"configurable\"][\"checkpoint_id\"])\n\nbefore_step4 = history[2]                            # choose a checkpoint\nforked = graph.update_state(\n    before_step4.config, {\"order_id\": \"ORD-1234\"}  # patch the state\n)\nresult = graph.invoke(None, forked)                  # replay from the fork"
+      }
+    },
+    {
+      "id": "2026-12-26-06",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "interrupt",
+      "title": "`interrupt()` resumes by *re-running the node from the top*: the value you passed to `Command(resume=...)` is returned by the `interrupt()` call on the second pass — so a node with two interrupts must keep them in the *same order* every run, and any side effect before the first one happens twice.",
+      "body": "On resume LangGraph replays the node and answers each `interrupt()` from a queue of resume values in order. If the node calls an API, then interrupts, the API call fires again on resume. If the node's control flow changes which interrupt comes first (say, a conditional), the queued value lands on the wrong question. Rule: put side effects *after* the last interrupt, or in a separate node, and keep interrupt order deterministic.",
+      "why": "The most common HITL bug in review: 'approve' answered the wrong question because a branch reordered the interrupts."
+    },
+    {
+      "id": "2026-12-26-07",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "streaming-modes",
+      "title": "`stream_mode='updates'` yields *what each node returned* (`{'node': {...}}`); `'values'` yields the *whole state* after each super-step; `'messages'` yields *tokens* as `(chunk, metadata)` tuples — and you can pass a list to get several at once, each tagged with its mode.",
+      "body": "`updates` is the one for progress bars and logs: small, one dict per node. `values` is for UIs that re-render the full state and for debugging reducers. `messages` is for the typing effect — `metadata['langgraph_node']` tells you which node's model is talking. `stream_mode=['updates', 'messages']` gives `(mode, payload)` tuples, so one consumer loop handles both.",
+      "quiz": {
+        "question": "Your graph has `plan → tools → answer`. You want to log 'plan finished' as soon as it does *and* stream only the `answer` node's tokens to the user. Which call?",
+        "options": [
+          "`graph.stream(inp, stream_mode='values')` and diff consecutive states",
+          "`graph.stream(inp, stream_mode=['updates','messages'])`, log on `updates` events keyed `plan`, forward `messages` chunks whose `metadata['langgraph_node']=='answer'`",
+          "`graph.stream(inp, stream_mode='messages')` and parse the text for 'plan finished'",
+          "Two separate `stream()` calls, one per mode"
+        ],
+        "answer": 1,
+        "explain": "A list of modes multiplexes both event streams into one iterator, each item tagged with its mode. `updates` gives you node completion for free; `messages` chunks carry `langgraph_node` in their metadata so you can filter to the answerer without tags. Two calls would run the graph twice. Interview line: 'one stream, several lenses'."
+      }
+    },
+    {
+      "id": "2026-12-26-08",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "reducers",
+      "title": "A reducer is any `(old, new) -> merged` function on an `Annotated` key: `operator.add` appends, a custom `dedupe` keeps the list unique, and a key *without* a reducer is last-write-wins — the merge rule belongs on the state key, not in the nodes.",
+      "body": "Two parallel retrievers both write `docs`; with no reducer one silently overwrites the other and LangGraph raises `InvalidUpdateError` for concurrent writes to a plain key. With `operator.add` you get duplicates; with `dedupe` you get a set-like list that keeps order. Nodes stay dumb: they return the docs they found and never read the list to merge it themselves.",
+      "why": "Reducers are the answer to 'how do fan-out results join?' — there is no join node, the reducer *is* the join.",
+      "code": {
+        "lang": "python",
+        "src": "import operator\nfrom typing import Annotated, TypedDict\n\ndef dedupe(old: list[str], new: list[str]) -> list[str]:\n    seen = set(old)\n    return old + [x for x in new if not (x in seen or seen.add(x))]\n\nclass State(TypedDict):\n    docs:   Annotated[list[str], dedupe]        # parallel writers, unique\n    log:    Annotated[list[str], operator.add]  # append-only\n    answer: str                                 # last write wins"
+      }
+    },
+    {
+      "id": "2026-12-26-09",
+      "bucket": "reinforce",
+      "type": "concept",
+      "topic": "guardrails",
+      "title": "Guardrails are *two* middlewares, not one: `before_model` checks the *input* (jailbreak, PII, off-topic) and can short-circuit with `jump_to='end'`; `after_model` checks the *output* (leaked secret, unsafe advice) and can rewrite or replace the AI message before it reaches state.",
+      "body": "Input guards are cheap classifiers or regexes and run on every turn, so they must be fast. Output guards see the model's actual reply and can afford a judge call for high-risk tools. Both live in the agent's middleware list, so the guard policy is code-reviewed next to the prompt, not bolted on in the API layer where it cannot see tool calls. A guard that *replaces* the message should still write a message — an empty turn looks like a crash in traces.",
+      "why": "The Dec 23 misbehaviour study's 'lied / omitted' bins are output-guard territory: a judge in `after_model` reading the trace, not the prompt."
+    },
+    {
+      "id": "2026-12-26-10",
+      "bucket": "reinforce",
+      "type": "code",
+      "topic": "mlflow-tracing",
+      "title": "`mlflow.langchain.autolog()` traces every chain and agent call; `@mlflow.trace` adds *your own* functions to the same tree — the retriever you wrote by hand sits under the same trace as the model calls, with `span_type='RETRIEVER'` so the UI renders the docs.",
+      "body": "Autolog covers what LangChain runs. Anything outside it — a hand-rolled vector search, a post-processing step, a cache lookup — is invisible unless you decorate it. `span_type` is more than a label: `RETRIEVER` spans get the documents view, `LLM` spans get token accounting, and `start_span` lets you set inputs/outputs explicitly when a decorator cannot see them.",
+      "why": "Interview line: 'autolog for the framework, `@mlflow.trace` for my code, one trace either way'.",
+      "code": {
+        "lang": "python",
+        "src": "import mlflow\nmlflow.langchain.autolog()                      # framework calls\n\n@mlflow.trace(span_type=\"RETRIEVER\")           # your own code\ndef retrieve(q: str) -> list[str]:\n    return store.search(q, k=5)\n\nwith mlflow.start_span(\"rag\") as span:         # one root for both\n    span.set_inputs({\"q\": q})\n    docs = retrieve(q)\n    answer = chain.invoke({\"q\": q, \"docs\": docs})\n    span.set_outputs({\"n_docs\": len(docs), \"answer\": answer})"
+      }
+    },
+    {
+      "id": "2026-12-26-11",
+      "bucket": "reinforce",
+      "type": "quiz",
+      "topic": "node-retry-policy",
+      "title": "`RetryPolicy(retry_on=...)` is a *predicate on the exception*, and the default already excludes the obvious losers: `ValueError`, `TypeError`, `ArithmeticError` and `ImportError` are never retried — a 4xx from your own code is a bug, and retrying a bug three times is three times the bug.",
+      "body": "Default `retry_on` retries most exceptions but skips the ones that mean 'the input was wrong'. Pass a tuple of exception classes to retry only those, or a function `lambda e: isinstance(e, httpx.HTTPStatusError) and e.response.status_code >= 500` to retry on *status*, not on type. `max_attempts`, `initial_interval`, `backoff_factor` and `jitter` shape the wait; `max_interval` caps it.",
+      "quiz": {
+        "question": "A node calls a flaky API. You set `RetryPolicy(max_attempts=5)` with the default `retry_on`. The API returns 400 because the node built a malformed URL, and the client raises `httpx.HTTPStatusError`. What happens?",
+        "options": [
+          "Nothing is retried: 400 is a client error and the default predicate knows that",
+          "The node is retried up to 5 times with backoff, then fails — the default retries most exceptions and cannot see the status code",
+          "Only `ValueError` is retried; HTTP errors are never retried",
+          "LangGraph converts the 400 into a `ToolMessage` and continues"
+        ],
+        "answer": 1,
+        "explain": "The default predicate is type-based: it skips `ValueError`-style exceptions and retries almost everything else, including `HTTPStatusError`, regardless of the status inside. To make 4xx fail fast, pass a `retry_on` *function* that reads `e.response.status_code`. Interview line: 'retry on status, not on type'."
+      }
+    },
+    {
+      "id": "2026-12-26-12",
+      "bucket": "reinforce",
+      "type": "diagram",
+      "topic": "deferred-tool-loading",
+      "title": "Deferred tool loading is a two-stage bind: the prompt carries only tool *names*, a `ToolSearch` call fetches the full JSON schemas for the few that match, and only then are they bound for the call that will use them — the model never pays tokens for 290 schemas it will not touch.",
+      "body": "A schema is 100–600 tokens; 300 tools is a 100K-token prompt before the user says a word. Stage one lists names and one-line descriptions (cheap, always present). Stage two is itself a tool: the model asks for `select:read_file,grep` and the next model call is made with `bind_tools(selected)`. The middleware keeps the loaded set for the rest of the run so a second use is free.",
+      "why": "This is why `ToolSearch` shows up in agent harnesses: it is RAG over schemas, with the retrieval step exposed as a tool the model drives.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "n",
+            "label": "prompt: names only"
+          },
+          {
+            "id": "s",
+            "label": "ToolSearch(query)"
+          },
+          {
+            "id": "b",
+            "label": "bind_tools(selected)"
+          },
+          {
+            "id": "c",
+            "label": "tool call",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "n",
+            "s"
+          ],
+          [
+            "s",
+            "b"
+          ],
+          [
+            "b",
+            "c"
+          ]
+        ],
+        "caption": "names → schemas on demand → bound for the next call"
+      }
+    },
+    {
+      "id": "2026-12-26-13",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "anthropic-structured-last-text-block",
+      "title": "A Claude reply is a *list of blocks* — `thinking`, `text`, `tool_use`, `text` — and with extended thinking on, the first `text` block is often a preamble ('Let me check the order first'). The JSON for structured output is in the *last* one; langchain-anthropic 1.9.3 reads it there.",
+      "body": "Before 1.9.3 the parser took the first text block, so any model that narrated before answering produced `parsing_error` on a reply that was actually fine. The fix moves the parser to the last block because the schema instruction says 'respond with JSON' and the model obeys at the *end* of its turn, after tools and thinking. If you post-process `AIMessage.content` yourself, apply the same rule: iterate `content` as a list and take the final `{'type': 'text'}` entry.",
+      "quiz": {
+        "question": "`llm.with_structured_output(Triage)` on Claude with thinking enabled returns `parsing_error` intermittently on langchain-anthropic 1.9.2. The raw content is `[thinking, text('Checking the ticket…'), tool_use, text('{\"priority\":\"high\"}')]`. Most likely cause and fix?",
+        "options": [
+          "The model ignored the schema; add 'respond only with JSON' to the system prompt",
+          "The parser read the first text block (the preamble); upgrade to 1.9.3, which parses the last text block",
+          "Thinking blocks corrupt JSON; disable extended thinking",
+          "`tool_use` blocks are incompatible with structured output; remove tools"
+        ],
+        "answer": 1,
+        "explain": "The JSON is there — in the final text block. 1.9.2 looked at the first one and found prose. 1.9.3 parses the last text block, which is where a multi-block reply puts its answer. Prompt tweaks reduce preambles but do not fix the parser; disabling thinking throws away quality to dodge a bug that is already fixed."
+      }
+    },
+    {
+      "id": "2026-12-26-14",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "trace-run-end-inputs-once",
+      "title": "A traced run is *two* events on the wire: `start` carries `inputs`, `end` carries `outputs`, `error` and timing. langchain-core 1.9.6 stops copying `inputs` into the `end` event — so a retriever node with 40 KB of chunks in its inputs now ships 40 KB once, not twice.",
+      "body": "The duplication was harmless for small runs and painful for RAG: every node's inputs include the retrieved context, and the tracer queue carried it twice per node. Halving the bytes per run shortens the background upload queue, which is what was lagging under load. If you wrote a custom `BaseTracer` that read `run.inputs` inside `_on_run_end`, it still works — the run object in memory is unchanged; only the *payload sent* dropped the copy.",
+      "why": "Pairs with the quadratic-tokens CLI finding: tracing cost scales with what you carry, and the retriever carries the most."
+    },
+    {
+      "id": "2026-12-26-15",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "deepagents-pinned-skill-permissions",
+      "title": "A *pinned* skill is one the harness loads into context at startup rather than on demand. deepagents 0.7.56 reads pinned skills through the same filesystem permission layer as any other `read_file` — so a deny rule on `skills/internal/**` now also stops that skill from being pinned.",
+      "body": "Before, pinning was a side door: the permission check guarded the agent's `read_file` tool, but the harness read pinned skill files directly, so a skill the agent could not *open* could still be *injected*. Routing the pin through the permission layer closes the gap and means one allow/deny list governs both paths. The cost is a startup failure when a pinned skill is denied — which is the correct failure, loudly, instead of a silent leak.",
+      "why": "Interview framing: 'every path that reads a file should go through the same guard, including the framework's own'."
+    },
+    {
+      "id": "2026-12-26-16",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "remember-corrections-to-skills",
+      "title": "`/remember` turns a *repeated correction* into a *skill*: the agent counts how often you say the same thing ('use `uv`, not `pip`'), proposes writing it down after the third time, and on approval writes a `SKILL.md` that the next session loads automatically — corrections become policy only with a human yes.",
+      "body": "The design has three guards worth copying. A threshold (repeat, not once) filters out one-off mistakes. A proposal step keeps the human as the author of policy. And the output is a file in the repo — reviewable, diffable, revertible — not a hidden memory entry. deepagents-code 0.2.30 ships it as a command so the user triggers consolidation, not a background job.",
+      "why": "Compare with the Dec 19 'dreaming' pattern: same idea (buffer → consolidate), but here the consolidation target is a skill, and the human approves each one.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "c",
+            "label": "correction (×3)"
+          },
+          {
+            "id": "p",
+            "label": "propose skill"
+          },
+          {
+            "id": "h",
+            "label": "human approves"
+          },
+          {
+            "id": "s",
+            "label": "SKILL.md in repo"
+          },
+          {
+            "id": "n",
+            "label": "next session loads",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "c",
+            "p"
+          ],
+          [
+            "p",
+            "h"
+          ],
+          [
+            "h",
+            "s"
+          ],
+          [
+            "s",
+            "n"
+          ]
+        ],
+        "caption": "repeat → propose → approve → file → auto-load"
+      }
+    },
+    {
+      "id": "2026-12-26-17",
+      "bucket": "next",
+      "type": "code",
+      "topic": "skill-sources-concurrent",
+      "title": "Listing skill sources *concurrently* is one `asyncio.gather` with `return_exceptions=True`: the local folder, the sandbox and the registry are looked up at once, a slow registry no longer gates startup, and a failed source becomes an error entry instead of an exception that cancels the others.",
+      "body": "Sequential lookups add latencies: 50 ms + 400 ms + 1.2 s = 1.65 s before the first token. Concurrent lookups take the max: 1.2 s. `return_exceptions=True` is the important flag — without it one unreachable registry raises and the agent starts with *no* skills. deepagents 0.7.55 made exactly this change in `before_agent`.",
+      "why": "Same shape as `Send` fan-out: independent lookups run together, and the merge step decides what a failure means.",
+      "code": {
+        "lang": "python",
+        "src": "import asyncio\n\nasync def list_all(sources):                 # local dir, sandbox, registry\n    results = await asyncio.gather(\n        *(s.list_skills() for s in sources),\n        return_exceptions=True,               # one bad source != no skills\n    )\n    skills, errors = [], []\n    for src, r in zip(sources, results):\n        (errors if isinstance(r, Exception) else skills).append((src.name, r))\n    return skills, errors                      # startup = max, not sum"
+      }
+    },
+    {
+      "id": "2026-12-26-18",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "python-315-support",
+      "title": "'Supports Python 3.15' means three concrete things in a library: the test matrix runs on 3.15 in CI, no deprecated stdlib calls remain (3.15 removes things 3.13 warned about), and the `Programming Language :: Python :: 3.15` classifier is set so resolvers stop treating it as untested.",
+      "body": "For you it means `requires-python` and your own CI can move. The gotcha is the *partner* packages: core, langchain and anthropic moved on Dec 21, but a partner integration that did not will pin an older `langchain-core` through its own constraints, and `pip` will downgrade core to satisfy it. Check with `pip index versions <partner>` and `pip check` after the upgrade, before trusting the green CI.",
+      "why": "Interview-adjacent: 'how do you upgrade Python under a framework?' — matrix first, partners second, pins last."
+    },
+    {
+      "id": "2026-12-26-19",
+      "bucket": "next",
+      "type": "code",
+      "topic": "projects-create-409",
+      "title": "`langsmith projects create` returns **409** on a duplicate name — which makes it safe to run on every deploy: create-or-conflict is idempotent, and `LANGSMITH_EXIT_CODES=detailed` lets a script tell 'already exists' from 'auth failed'.",
+      "body": "A setup script that creates the tracing project before the first run has to survive being run twice. The 409 is the signal: treat it as success. With detailed exit codes the shell can branch on the code instead of grepping stderr, and `--if-not-exists` (where a command offers it) collapses the branch entirely. Pair it with `--json` so the project id is machine-readable for the next step.",
+      "why": "Same rule as crons and datasets: every `create` in a deploy script needs an 'already there' branch.",
+      "code": {
+        "lang": "bash",
+        "src": "export LANGSMITH_EXIT_CODES=detailed\nlangsmith projects create \"checkout-agent-prod\" --json > proj.json\ncase $? in\n  0) echo \"created $(jq -r .id proj.json)\" ;;\n  *) if grep -q '\"status\": 409' proj.json; then echo \"exists, continuing\";\n     else echo \"create failed\" >&2; exit 1; fi ;;\nesac"
+      }
+    },
+    {
+      "id": "2026-12-26-20",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "mcp-thread-tools-values-omitted",
+      "title": "LangSmith's MCP server exposes a deployed agent's *threads* as tools — `get_runtime_thread`, `get_runtime_thread_state`, `list_runtime_thread_runs` — and omits state *values* by default: the calling agent gets ids, status, `next` nodes and timestamps, and must ask explicitly for the payload.",
+      "body": "The default is a context-budget decision, not a security one: a thread's state can be hundreds of KB of messages, and an agent that only wants 'is this run stuck?' should not pay for it. Omitting values also keeps a debugging agent from accidentally echoing customer conversations into its own trace. Ask for values only on the one thread you have already decided to inspect.",
+      "why": "Same principle as `content_and_artifact` tools: give the model the *shape* by default and the *bulk* on request."
+    },
+    {
+      "id": "2026-12-26-21",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "feedback-backward-pagination",
+      "title": "Annotation-queue items page in *both* directions: `direction=backward` with no cursor returns the **last** page, and every page carries `previous_cursor` as well as `next_cursor` — so 'show me the newest 50' is one request, not a walk from the start.",
+      "body": "Forward-only cursors force a reviewer UI to fetch every page to reach the end, and a 'newest first' view needs the server to reverse. Bidirectional cursors mean the client can open at either end and move either way with the same stable positions. The rule from the cursor-pagination card still holds: a cursor is a position in the data, so a new item arriving does not shift the page you are on.",
+      "why": "Shipped in langsmith SDK 0.17.0 for `items.list` and on the API in the Dec 7–14 update."
+    },
+    {
+      "id": "2026-12-26-22",
+      "bucket": "next",
+      "type": "concept",
+      "topic": "sandbox-mount-refresh",
+      "title": "A sandbox *mount* has a refresh clock: bucket mounts re-sync every `refresh_interval_seconds` (default 300), git mounts every 30 s — so a file an agent writes to a mounted bucket can be up to five minutes stale to another sandbox reading the same bucket.",
+      "body": "Mounts are a cache over remote storage, not a shared filesystem. Two sandboxes writing the same path race on the next sync; one sandbox reading what another wrote sees it after the interval. Shorten the interval for a hand-off directory, lengthen it for a read-mostly corpus, and never use a mount as a lock — use the Store or a database row for coordination.",
+      "why": "Interview-style gotcha: 'why does the reviewer sandbox not see the file the writer just saved?' — the mount has not refreshed."
+    },
+    {
+      "id": "2026-12-26-23",
+      "bucket": "next",
+      "type": "diagram",
+      "topic": "transcript-queue-field",
+      "title": "A thread's transcript now has a `queue`: when a second user message arrives while the run is *paused on an interrupt*, it is not lost and not applied — it waits in `transcript.queue`, and each queued answer carries the `interrupt_ids` it was meant for, so the resume can match answers to questions.",
+      "body": "This is the double-texting policy made visible. `enqueue` already meant 'run it after'; the transcript field makes the queue inspectable by the UI and by other agents, and `interrupt_ids` solves the ordering bug from today's `interrupt()` card — an answer is bound to a specific interrupt, not to 'whatever is pending now'. A UI can show 'waiting: 1 queued reply' instead of a spinner.",
+      "why": "Shipped in the Dec 7–14 LangSmith update alongside the transcript stream mode.",
+      "diagram": {
+        "direction": "row",
+        "nodes": [
+          {
+            "id": "r",
+            "label": "run paused: interrupt_id=i7"
+          },
+          {
+            "id": "m",
+            "label": "user sends 2nd message"
+          },
+          {
+            "id": "q",
+            "label": "transcript.queue [{…, interrupt_ids:[i7]}]"
+          },
+          {
+            "id": "s",
+            "label": "resume matches i7",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "r",
+            "m"
+          ],
+          [
+            "m",
+            "q"
+          ],
+          [
+            "q",
+            "s"
+          ]
+        ],
+        "caption": "paused → queued with its interrupt id → resumed in order"
+      }
+    },
+    {
+      "id": "2026-12-26-24",
+      "bucket": "next",
+      "type": "quiz",
+      "topic": "tag-refs-no-autodeploy",
+      "title": "A LangSmith deployment pinned to a Git *tag* never auto-deploys on push — tags are treated as immutable releases, branches as moving targets. Choose a tag when you want 'deploy = someone cut a release', a branch when you want 'deploy = someone merged'.",
+      "body": "The ref picker is searchable and accepts both, and the behaviour difference is the whole design: a branch ref re-deploys on every push to it, a tag ref deploys once and stays until you move the deployment to another tag. That makes a tag the right ref for prod (a deploy is a deliberate action, auditable as a tag) and a branch the right ref for a staging environment that should track `main`.",
+      "quiz": {
+        "question": "Prod deployment is set to ref `v1.4.0`, staging to `main`. A hotfix merges to `main`. What happens?",
+        "options": [
+          "Both redeploy; auto-deploy on push applies to any ref",
+          "Staging redeploys; prod does nothing until someone retargets it to a new tag (e.g. `v1.4.1`)",
+          "Prod redeploys because tags move with the branch they were cut from",
+          "Neither redeploys; auto-deploy must be triggered via the API"
+        ],
+        "answer": 1,
+        "explain": "Branch refs track pushes, tag refs are frozen. `main` moved, so staging rebuilds; `v1.4.0` still points at the same commit, so prod is untouched until a human cuts and selects `v1.4.1`. That asymmetry *is* the release process: staging proves the branch, a tag promotes it. Interview line: 'tags are deploys, branches are tracking'."
+      }
+    },
+    {
+      "id": "2026-12-26-25",
+      "bucket": "fresh",
+      "type": "code",
+      "topic": "mlflow-detect-issues-api",
+      "title": "MLflow 3.19.0 (Dec 21): issue detection is a Python API — `mlflow.genai.detect_issues(filter_string=\"trace.status = 'ERROR'\", model='openai:/gpt-5-mini')` starts a background run over a filtered sample of traces, and `get_issue_detection_run(run_id)` reports progress and the clusters it found.",
+      "body": "Until now issue detection was a button in the UI. As a function it fits a nightly job: filter last night's failed traces, let the detector cluster them into named issues with evidence spans, and post the top three to Slack — or feed the clusters straight into `create_dataset` / `merge_records` for a regression set. It is experimental, needs background jobs enabled and a SQL backend on self-hosted servers, and the model string is any MLflow-routable provider.",
+      "why": "Closes the loop from the Dec 23 card: `search_traces` → `detect_issues` → dataset → `evaluate()`, no UI clicks.",
+      "source": "https://mlflow.org/releases/3.19.0/",
+      "code": {
+        "lang": "python",
+        "src": "import mlflow, time\n\nrun = mlflow.genai.detect_issues(                 # experimental, 3.19+\n    experiment_id=exp_id,\n    filter_string=\"trace.status = 'ERROR'\",       # or trace_ids=[...]\n    model=\"openai:/gpt-5-mini\",\n)\nstatus = mlflow.genai.get_issue_detection_run(run.run_id)\nwhile not status.is_finished():                   # background job\n    time.sleep(30)\n    status = mlflow.genai.get_issue_detection_run(run.run_id)\nprint(status)                                      # issues + evidence spans"
+      }
+    },
+    {
+      "id": "2026-12-26-26",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "mlflow-filter-with-ai",
+      "title": "MLflow 3.19.0 (Dec 21): *Filter with AI* turns 'errored traces from the checkout agent slower than 5 s' into structured trace-search predicates. It runs through a configured AI Gateway endpoint and shows the generated filter *before* applying it — the model drafts the query, you approve it.",
+      "body": "The useful part is the shape, not the convenience: natural language → a reviewable filter string → the same `search_traces` API your code uses. That means a filter a teammate built by typing can be copied into a notebook or a scorer sampling config verbatim. Review matters because the generator can pick the wrong field (`execution_time_ms` vs a custom tag) and a wrong filter silently returns a plausible-looking subset.",
+      "why": "Same release also adds manual filters on trace-name lists and numeric comparisons on assessments, so 'faithfulness < 0.5' is now a first-class predicate.",
+      "source": "https://mlflow.org/releases/3.19.0/"
+    },
+    {
+      "id": "2026-12-26-27",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "fleet-agent-tracing-project",
+      "title": "langsmith SDK 0.18.3 (Dec 23): the Fleet agents API now returns each agent's *tracing project*, custom views are usable from the CLI, and `SandboxClient` no longer leaves a tracing thread running after you are done with it.",
+      "body": "Three small fixes with one theme: things that should be discoverable by code now are. An agent's traces used to need a project name you had to know; now the agent record tells you where to look, so a dashboard or an alert rule can be created per agent programmatically. The leaked tracing thread was the kind of bug that shows up as a process that will not exit at the end of a script.",
+      "why": "If a CI job hung on exit after sandbox use, this is the version to pin.",
+      "source": "https://packagetrack.dev/pypi/langsmith"
+    },
+    {
+      "id": "2026-12-26-28",
+      "bucket": "fresh",
+      "type": "concept",
+      "topic": "merge-lists-index",
+      "title": "langchain-core 1.9.6 (Dec 21): `merge_lists` — the function that stitches streamed chunks (tool-call deltas, content blocks) into one message — now finds its merge target *by index* instead of scanning the list each time, turning a quadratic accumulation into a linear one for long streams.",
+      "body": "Every streamed chunk with an `index` has to be merged into the block it belongs to. Scanning for that block on each chunk is O(n) per chunk, O(n²) per stream — invisible for a short reply, measurable for a 2,000-chunk tool-call argument stream. The same release caches content-block type detection, which sat on the same hot path.",
+      "why": "Perf lesson worth repeating: streaming code runs once *per token*; anything linear in the history there is quadratic overall.",
+      "source": "https://releasebot.io/updates/langchain-ai"
+    },
+    {
+      "id": "2026-12-26-29",
+      "bucket": "fresh",
+      "type": "quiz",
+      "topic": "long-context-billing",
+      "title": "LangSmith cost tracking (Dec 7–14 update): OpenAI requests with **more than 272K input tokens** are now priced at the *long-context* rate, and cached reads from OpenAI-*compatible* providers are no longer billed as uncached input — so the cost column moved for exactly two kinds of trace.",
+      "body": "Two corrections in opposite directions. Long-context calls were under-reported (billed at the base rate); now they show the real, higher price. Cached reads through compatible gateways were over-reported (billed as full input); now they use the cached rate. If your weekly cost dashboard jumped or dipped on Dec 14, check whether your traffic sits in either bucket before blaming a prompt change.",
+      "source": "https://megachangelog.com/changes/langsmith/langsmith-cloud-december-2026-update-ccddf20",
+      "quiz": {
+        "question": "After Dec 14 your LangSmith cost per run for the 'summarise-repo' agent went *up* 40% with no code change. The agent stuffs whole repos into one OpenAI call (~300K input tokens). What happened?",
+        "options": [
+          "OpenAI raised prices",
+          "LangSmith now applies the long-context rate above 272K input tokens; the old number was under-reported",
+          "Cached tokens are now double-counted",
+          "Tracing overhead is now billed"
+        ],
+        "answer": 1,
+        "explain": "300K > 272K, so those calls now carry the long-context rate they were always actually costing. The dashboard changed; the invoice did not. The fix, if you want it, is in the agent: chunk the repo or summarise per directory so calls stay under the threshold."
+      }
+    },
+    {
+      "id": "2026-12-26-30",
+      "bucket": "fresh",
+      "type": "diagram",
+      "topic": "mlflow-session-hierarchy",
+      "title": "MLflow 3.19.0 (Dec 21): session ids can be *hierarchical* and the Traces page groups them at a level you choose — `tenant/user/conversation` collapses to per-tenant, per-user or per-conversation views, and the grouping level is saved with the view.",
+      "body": "A flat session id gives you one grouping. A path-shaped id gives you a tree: group at level 1 to see which tenant is burning tokens, level 2 to see which user hit errors, level 3 for the actual conversation. Nothing changes in your code except how you build the id string: `f\"{tenant}/{user}/{conv}\"` on `mlflow.update_current_trace(metadata={'mlflow.trace.session': ...})`.",
+      "why": "Same trick as LangSmith metadata filters: encode the hierarchy in the id and the UI does the group-by.",
+      "source": "https://mlflow.org/releases/3.19.0/",
+      "diagram": {
+        "direction": "col",
+        "nodes": [
+          {
+            "id": "t",
+            "label": "acme"
+          },
+          {
+            "id": "u",
+            "label": "acme/parth"
+          },
+          {
+            "id": "c",
+            "label": "acme/parth/conv-19"
+          },
+          {
+            "id": "v",
+            "label": "saved view: group at level 2",
+            "kind": "terminal"
+          }
+        ],
+        "edges": [
+          [
+            "t",
+            "u"
+          ],
+          [
+            "u",
+            "c"
+          ],
+          [
+            "c",
+            "v"
+          ]
+        ],
+        "caption": "tenant → user → conversation; pick the level, save the view"
+      }
+    }
+  ]
+}
